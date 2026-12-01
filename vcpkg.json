@@ -5,6 +5,9 @@
             "name": "glad",
             "features": ["gl-api-33"]
         },
-        "glm"
+        "glm",
+        "nlohmann-json",
+        "physx",
+        "recastnavigation"
     ]
 }

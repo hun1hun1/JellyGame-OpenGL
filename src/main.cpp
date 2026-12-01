@@ -6,6 +6,10 @@
 #include <glm/gtc/type_ptr.hpp>
 
 #include <cstdio>
+#include <cwchar>
+
+#include "StageOneSample.h"
+#include "StageTwoRender.h"
 
 namespace {
 GLuint CompileShader(GLenum type, const char* source)
@@ -81,8 +85,55 @@ void main()
 }
 }
 
-int main()
+int wmain(int argc, wchar_t** argv)
 {
+    const auto hasMode = [&](const wchar_t* name) {
+        return argc > 1 && std::wcscmp(argv[1], name) == 0;
+    };
+    const bool wholeMap = hasMode(L"--stage3-play") || hasMode(L"--stage3-verify");
+    if (wholeMap || hasMode(L"--stage2-play") || hasMode(L"--stage2-verify")) {
+        const bool verify = hasMode(L"--stage2-verify") || hasMode(L"--stage3-verify");
+        if (argc < 3 || argc % 2 == 0) {
+            std::fprintf(stderr, "Usage: JellyGameOpenGL --stage2-play or --stage3-play <export> [--trace <csv>] [--capture <ppm>] [--checkpoint scale]\n");
+            return 1;
+        }
+        std::filesystem::path trace, capture;
+        bool checkpoint = false;
+        for (int index = 3; index < argc; index += 2) {
+            if (std::wcscmp(argv[index], L"--trace") == 0) {
+                trace = argv[index + 1];
+            } else if (!verify && std::wcscmp(argv[index], L"--capture") == 0) {
+                capture = argv[index + 1];
+            } else if (!verify && std::wcscmp(argv[index], L"--checkpoint") == 0 &&
+                       std::wcscmp(argv[index + 1], L"scale") == 0) {
+                checkpoint = true;
+            } else {
+                std::fprintf(stderr, "Unknown play-scene argument.\n");
+                return 1;
+            }
+        }
+        return RunPlayScene(argv[2], trace, capture, checkpoint, verify, wholeMap);
+    }
+
+    if (argc > 1 && std::wcscmp(argv[1], L"--stage1-sample") == 0) {
+        if (argc < 3 || argc % 2 == 0) {
+            std::fprintf(stderr, "Usage: JellyGameOpenGL --stage1-sample <export> [--capture <ppm>] [--trace <csv>]\n");
+            return 1;
+        }
+        std::filesystem::path capturePath, tracePath;
+        for (int index = 3; index < argc; index += 2) {
+            if (std::wcscmp(argv[index], L"--capture") == 0) {
+                capturePath = argv[index + 1];
+            } else if (std::wcscmp(argv[index], L"--trace") == 0) {
+                tracePath = argv[index + 1];
+            } else {
+                std::fprintf(stderr, "Unknown stage-one argument.\n");
+                return 1;
+            }
+        }
+        return RunStageOneSample(argv[2], capturePath, tracePath);
+    }
+
     glfwSetErrorCallback([](int code, const char* message) {
         std::fprintf(stderr, "GLFW error %d: %s\n", code, message);
     });
@@ -312,4 +363,5 @@ int main()
 
     glfwDestroyWindow(window);
     glfwTerminate();
+    return 0;
 }
