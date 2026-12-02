@@ -11,6 +11,8 @@ using Object = UnityEngine.Object;
 
 public sealed partial class StageOneExporter
 {
+    private bool includeEmbeddedTextures;
+
     private void CaptureAsset(Object asset, AssetRecord record)
     {
         string path = record.path;
@@ -64,6 +66,14 @@ public sealed partial class StageOneExporter
             case Texture2D texture:
                 record.dataFile = stem + ".json";
                 var importer = AssetImporter.GetAtPath(path) as TextureImporter;
+                bool srgb = importer != null ? importer.sRGBTexture :
+                    UnityEngine.Experimental.Rendering.GraphicsFormatUtility.IsSRGBFormat(texture.graphicsFormat);
+                string decodedFile = "";
+                if (includeEmbeddedTextures && path == "Resources/unity_builtin_extra" && string.IsNullOrEmpty(record.originalFile))
+                {
+                    decodedFile = stem + ".png";
+                    DecodeEmbeddedTexture(texture, decodedFile, srgb);
+                }
                 WriteJson(record.dataFile, new TextureRecord
                 {
                     width = texture.width,
@@ -73,7 +83,7 @@ public sealed partial class StageOneExporter
                     wrapU = texture.wrapModeU.ToString(),
                     wrapV = texture.wrapModeV.ToString(),
                     format = texture.format.ToString(),
-                    srgb = importer != null && importer.sRGBTexture,
+                    srgb = srgb, decodedFile = decodedFile,
                     alphaSource = importer != null ? importer.alphaSource.ToString() : "",
                     alphaIsTransparency = importer != null && importer.alphaIsTransparency,
                 });
@@ -119,6 +129,30 @@ public sealed partial class StageOneExporter
                     properties = CaptureProperties(asset, path + " " + record.id),
                 });
                 break;
+        }
+    }
+
+    private void DecodeEmbeddedTexture(Texture2D source, string file, bool srgb)
+    {
+        var before = RenderTexture.active;
+        bool srgbWrite = GL.sRGBWrite;
+        var target = RenderTexture.GetTemporary(source.width, source.height, 0,
+            RenderTextureFormat.ARGB32, srgb ? RenderTextureReadWrite.sRGB : RenderTextureReadWrite.Linear);
+        var decoded = new Texture2D(source.width, source.height, TextureFormat.RGBA32, false, !srgb);
+        try
+        {
+            GL.sRGBWrite = srgb;
+            Graphics.Blit(source, target);
+            RenderTexture.active = target;
+            decoded.ReadPixels(new Rect(0, 0, source.width, source.height), 0, 0);
+            File.WriteAllBytes(Destination(file), decoded.EncodeToPNG());
+        }
+        finally
+        {
+            GL.sRGBWrite = srgbWrite;
+            RenderTexture.active = before;
+            RenderTexture.ReleaseTemporary(target);
+            Object.DestroyImmediate(decoded);
         }
     }
 
@@ -187,6 +221,18 @@ public sealed partial class StageOneExporter
                 case ShaderPropertyType.Vector: item.value = material.GetVector(name); break;
                 case ShaderPropertyType.Int: item.value.x = material.GetInteger(name); break;
                 default: item.value.x = material.GetFloat(name); break;
+            }
+            // Unity's built-in particle material uses Infinity for a disabled camera fade.
+            // Keep the original token as metadata without writing a non-standard JSON number.
+            for (int component = 0; component < 4; ++component)
+            {
+                float value = item.value[component];
+                if (float.IsNaN(value) || float.IsInfinity(value))
+                {
+                    item.nonFiniteComponents ??= new string[4];
+                    item.nonFiniteComponents[component] = value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    item.value[component] = 0;
+                }
             }
             values.Add(item);
         }
@@ -298,13 +344,14 @@ public sealed partial class StageOneExporter
     [Serializable] private sealed class TextureRecord
     {
         public int width, height, mipCount;
-        public string filter, wrapU, wrapV, format, alphaSource;
+        public string filter, wrapU, wrapV, format, alphaSource, decodedFile;
         public bool srgb, alphaIsTransparency;
     }
 
     [Serializable] private sealed class MaterialProperty
     {
         public string name, type, textureId;
+        public string[] nonFiniteComponents;
         public Vector4 value;
         public Vector2 scale, offset;
     }

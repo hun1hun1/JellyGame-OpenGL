@@ -1,5 +1,44 @@
 # Unity 에셋 내보내기
 
+## 5단계 화면과 오디오
+
+4단계와 동일한 출력 폴더에 추가로 내보냅니다. Unity 편집기용 복사본에서 실행하고, 원본 에셋과 씬 파일을 보존합니다.
+
+```powershell
+Copy-Item 'tools/unity-export/*.cs' 'build/unity-export/project/Assets/Editor'
+$data = Join-Path (Get-Location) 'build\unity-export\Stage 4 화면'
+unity run '.\build\unity-export\project' --editor-version 6000.0.85f2 --timeout 300 -- -force-d3d11 -executeMethod StageOneExporter.ExportPresentationBatch -jelly-stage5-root "$data"
+$exe = '.\build\vs2022-x64\Release\JellyGameOpenGL.exe'
+& $exe --stage5-verify $data --trace 'build\stage-five-verify.csv'
+& $exe --stage5-play $data --view game --capture 'build\stage-five-hud.png'
+```
+
+`presentation.json`에는 1280×720 기준의 UI 레이어와 입력 영역, 원본 오브젝트·스프라이트·폰트 식별자, 전환 시간과 효과 커브가 들어갑니다. `ui/`에는 Unity에서 합성한 투명 PNG, `presentation-assets.json`에는 원본 오디오 GUID와 파일 경로가 들어갑니다. 오디오는 `source/`에 그대로 복사하며 miniaudio로 재생합니다. `--view`로 `title`, `first-loading`, `menu`, `prologue`, `prologue-2`, `prologue-3`, `game`, `settings`, `audio`, `help`, `fail`, `clear2`, `clear` 등의 정지 표본을 저장할 수 있습니다.
+
+다른 PC에 실행본을 전달할 때는 Release 실행 파일과 같은 폴더에 생성된 DLL을 함께 복사합니다. 4·5단계 추출 폴더를 `content`로 넣어 `content/play.json`과 `content/presentation.json`이 모두 존재하도록 구성합니다. 이 데이터로 실행할 때 원본 Unity 편집기는 필요하지 않습니다.
+
+## 4단계 게임 화면
+
+저장소 루트에서 실행합니다. `build/unity-export/project`는 원본 Unity 프로젝트의 편집기용 복사본입니다. `-jelly-stage4-reference`를 사용하면 D3D11로 원본 비교 PNG를 생성합니다.
+
+```powershell
+Copy-Item 'tools/unity-export/*.cs' 'build/unity-export/project/Assets/Editor'
+$data = Join-Path (Get-Location) 'build\unity-export\Stage 4 화면'
+$out = New-Item -ItemType Directory -Path 'build\parity\stage-4' -Force
+unity run '.\build\unity-export\project' --editor-version 6000.0.85f2 --timeout 300 -- -force-d3d11 -executeMethod StageOneExporter.ExportVisualBatch -jelly-stage4-root "$data" -jelly-stage4-reference
+cmake --build build/vs2022-x64 --config Release
+ctest --test-dir build/vs2022-x64 -C Release --output-on-failure
+$exe = '.\build\vs2022-x64\Release\JellyGameOpenGL.exe'
+& $exe --stage4-verify $data
+python tools/unity-export/verify-play-skinning.py $data
+foreach ($viewName in 'idle','start','jump','growth','chocolate','water','lens','perspective','map-turn') {
+    & $exe --stage4-play $data --view $viewName --capture (Join-Path $out.FullName "opengl-$viewName.png")
+    if ($LASTEXITCODE -ne 0) { throw "Stage 4 capture failed for $viewName." }
+}
+```
+
+`$data\reference`의 `unity-*.png`와 OpenGL 출력의 이름을 맞춰 대조합니다. 미니맵 방향은 `unity-minimap.png`와 `opengl-idle.minimap.png`, `unity-minimap-turn.png`와 `opengl-map-turn.minimap.png`를 비교합니다. `start`는 게임 시작 후의 흰 재질 색을 적용한 사례입니다. `water`와 `lens`는 게임 씬에서 활성이 아닌 물 재질과 렌즈 효과를 비교 화면에서 켭니다.
+
 ## 3단계 전체 맵
 
 `GameSampleExporter.cs`, `StageOne*.cs`, `StageTwoExporter.cs`, `StageThreeExporter.cs`를 Unity 프로젝트 복사본의 `Assets/Editor/`에 넣습니다. 저장소 루트에서 다음 명령을 실행합니다.

@@ -4,7 +4,6 @@
 
 namespace StageFour {
 struct Item {
-    const StageRender::Draw* draw;
     const StageAsset::Json* source;
     const StageRender::MeshBuffer* mesh;
     glm::mat4 model;
@@ -17,7 +16,7 @@ struct Frame {
     glm::quat rotation;
     glm::vec3 playerColor;
     float time, delta;
-    bool orthographic, comparison, originalColors, previewLens;
+    bool orthographic, comparison, originalColors, previewLens, hideMinimap = false;
 };
 
 class Passes {
@@ -26,6 +25,7 @@ public:
     ~Passes();
     void Render(const std::vector<Item>& items, const Frame& frame, int width, int height);
     void CaptureMinimap(const std::filesystem::path& path);
+    void AdvanceMinimap(glm::vec3 player, float seconds);
     void ResetCamera();
 
 private:

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using UnityEditor;
+using UnityEditor.Animations;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
@@ -20,7 +21,8 @@ public sealed partial class StageOneExporter
             throw new ArgumentException("Specify -jelly-stage4-root followed by the output directory.");
         }
         bool references = args.Contains("-jelly-stage4-reference");
-        new StageOneExporter(args[index + 1]).ExportPlay(true, true, references);
+        var exporter = new StageOneExporter(args[index + 1]) { includeEmbeddedTextures = true };
+        exporter.ExportPlay(true, true, references);
     }
 
     private VisualRecord CaptureVisuals(GameObject[] roots, Camera camera, MainCamera_Action follow,
@@ -57,6 +59,7 @@ public sealed partial class StageOneExporter
         {
             unityVersion = Application.unityVersion,
             cameraMask = camera.cullingMask,
+            orthographic = camera.orthographic,
             perspectiveFov = camera.fieldOfView,
             clearFlags = (int)camera.clearFlags,
             clearColor = camera.backgroundColor,
@@ -65,41 +68,143 @@ public sealed partial class StageOneExporter
             shadowBias = sun.shadowBias, shadowNormalBias = sun.shadowNormalBias,
             shadowResolution = pipeline != null ? pipeline.mainLightShadowmapResolution : 2048,
             shadowDistance = pipeline != null ? pipeline.shadowDistance : 50,
+            shadowSplits = pipeline == null ? new float[0] : GetCascadeSplits(pipeline),
             softShadows = sun.shadows == LightShadows.Soft,
             ambientSky = RenderSettings.ambientSkyColor.linear * RenderSettings.ambientIntensity,
             ambientGround = RenderSettings.ambientGroundColor.linear * RenderSettings.ambientIntensity,
+            ambientProbe = PackAmbientProbe(RenderSettings.ambientProbe),
+            reflectionIntensity = RenderSettings.reflectionIntensity,
             sky = CaptureSky(RenderSettings.skybox),
             lens = lens,
+            post = CapturePost(pipeline, camera),
+            playerLightness = logic.GetComponent<PlayerColorVisual>()?.baseColor02Lightness ?? 0.6f,
+            playerTransitions = CapturePlayerTransitions(animator, new[] { idle, walk, jump }),
             minimap = CaptureMinimap(roots, minimapCamera, overview, minimapImage, arrow),
             idle = CaptureMotion(animator, renderer, idle, 30),
             walk = CaptureMotion(animator, renderer, walk, 30),
             jump = CaptureMotion(animator, renderer, jump, 30),
-            cloth = CaptureCloth(renderer),
+            cloth = CaptureCloth(renderer, renderReferences),
         };
         output.cases = MakeComparisonCases(roots, follow, data, idle, jump);
         var water = GameObject.CreatePrimitive(PrimitiveType.Plane);
+        Material waterMaterial = null;
+        Mesh waterMesh = null;
         try
         {
-            water.transform.position = output.cases[0].position + new Vector3(4, -0.45f, 0);
-            water.transform.localScale = new Vector3(0.75f, 1, 0.6f);
-            var mesh = water.GetComponent<MeshFilter>().sharedMesh;
+            var center = output.cases[0].position + new Vector3(5, 1.6f, 0);
+            water.transform.position = new Vector3(0, center.y, 0);
+            var filter = water.GetComponent<MeshFilter>();
+            waterMesh = Object.Instantiate(filter.sharedMesh);
+            waterMesh.name = "Stage 4 Water Comparison Plane";
+            // This graph feeds world X/Z directly into its object-space vertex output.
+            // Bake those two axes into the fixture so the original material remains visible.
+            var vertices = waterMesh.vertices;
+            for (int index = 0; index < vertices.Length; ++index)
+            {
+                vertices[index].x = vertices[index].x * 0.6f + center.x;
+                vertices[index].z = vertices[index].z * 0.5f + center.z;
+            }
+            waterMesh.vertices = vertices;
+            waterMesh.RecalculateBounds();
+            filter.sharedMesh = waterMesh;
             var surface = water.GetComponent<MeshRenderer>();
-            surface.sharedMaterial = AssetDatabase.LoadAssetAtPath<Material>("Assets/Shaders/WaterShaderGraph.mat");
-            output.waterProbe = CaptureDraw(surface, mesh, PlayMeshFile(mesh, "visual-water"), "water fixture");
+            Material source = AssetDatabase.LoadAssetAtPath<Material>("Assets/Shaders/WaterShaderGraph.mat");
+            surface.sharedMaterial = source;
+            output.waterProbe = CaptureDraw(surface, waterMesh, PlayMeshFile(waterMesh, "visual-water"), "water fixture");
+            waterMaterial = new Material(source) { renderQueue = (int)RenderQueue.Transparent };
+            surface.sharedMaterial = waterMaterial;
             water.SetActive(false);
             if (renderReferences)
             {
-                WriteUnityReferences(camera, minimapCamera, overview, arrow, animator, follow, output.cases, idle, jump, water);
+                WriteUnityReferences(camera, minimapCamera, overview, arrow, animator, follow, output.cases, idle, jump,
+                    water, renderer, data.initialViewColor, output.playerLightness);
             }
         }
         finally
         {
             Object.DestroyImmediate(water);
+            Object.DestroyImmediate(waterMaterial);
+            Object.DestroyImmediate(waterMesh);
         }
         Debug.Log($"Stage 4 visuals: minimap {output.minimap.width}x{output.minimap.height}, camera masks " +
             $"{output.cameraMask}/{output.minimap.mask}, {output.cloth.distances.Length} cloth render vertices, " +
             $"{output.cloth.sourceCount} cloth coefficients.");
         return output;
+    }
+
+    private static TransitionRecord[] CapturePlayerTransitions(Animator animator, AnimationClip[] clips)
+    {
+        var controller = animator.runtimeAnimatorController as AnimatorController;
+        var states = controller == null ? new AnimatorState[0] :
+            controller.layers[0].stateMachine.states.Select(child => child.state).ToArray();
+        return clips.Select(clip =>
+        {
+            var state = states.FirstOrDefault(candidate => candidate.motion == clip);
+            return new TransitionRecord
+            {
+                looping = clip.isLooping,
+                blendSeconds = state == null || state.transitions.Length == 0 ? 0 :
+                    state.transitions.Select(transition =>
+                        transition.duration * (transition.hasFixedDuration ? 1 : clip.length)).Max(),
+                exitSeconds = state == null || state.transitions.Length == 0 ? 0 :
+                    state.transitions.Where(transition => transition.hasExitTime)
+                        .Select(transition => Mathf.Clamp01(transition.exitTime) * clip.length).DefaultIfEmpty(0).Min(),
+            };
+        }).ToArray();
+    }
+
+    private static Vector4[] PackAmbientProbe(SphericalHarmonicsL2 probe)
+    {
+        var terms = new Vector4[7];
+        for (int channel = 0; channel < 3; ++channel)
+        {
+            terms[channel] = new Vector4(probe[channel, 3], probe[channel, 1], probe[channel, 2],
+                probe[channel, 0] - probe[channel, 6]);
+            terms[3 + channel] = new Vector4(probe[channel, 4], probe[channel, 5], probe[channel, 6] * 3, probe[channel, 7]);
+        }
+        terms[6] = new Vector4(probe[0, 8], probe[1, 8], probe[2, 8], 1);
+        return terms;
+    }
+
+    private static PostRecord CapturePost(UniversalRenderPipelineAsset pipeline, Camera camera)
+    {
+        var post = new PostRecord();
+        if (pipeline == null || pipeline.volumeProfile == null || !camera.GetUniversalAdditionalCameraData().renderPostProcessing)
+        {
+            return post;
+        }
+        VolumeProfile profile = pipeline.volumeProfile;
+        if (profile.TryGet(out Tonemapping tone) && tone.active && tone.mode.overrideState)
+        {
+            post.tonemapping = tone.mode.value.ToString();
+        }
+        if (profile.TryGet(out Bloom bloom) && bloom.active && bloom.intensity.overrideState)
+        {
+            post.bloomIntensity = bloom.intensity.value;
+            post.bloomThreshold = Mathf.GammaToLinearSpace(bloom.threshold.value);
+            post.bloomScatter = Mathf.Lerp(0.05f, 0.95f, bloom.scatter.value);
+            post.bloomIterations = bloom.maxIterations.value;
+        }
+        if (profile.TryGet(out Vignette vignette) && vignette.active && vignette.intensity.overrideState)
+        {
+            post.vignetteIntensity = vignette.intensity.value;
+            post.vignetteSmoothness = vignette.smoothness.value;
+            post.vignetteCenter = vignette.center.value;
+            post.vignetteColor = vignette.color.value;
+            post.vignetteRounded = vignette.rounded.value;
+        }
+        return post;
+    }
+
+    private static float[] GetCascadeSplits(UniversalRenderPipelineAsset pipeline)
+    {
+        switch (pipeline.shadowCascadeCount)
+        {
+            case 2: return new[] { pipeline.cascade2Split };
+            case 3: return new[] { pipeline.cascade3Split.x, pipeline.cascade3Split.y };
+            case 4: return new[] { pipeline.cascade4Split.x, pipeline.cascade4Split.y, pipeline.cascade4Split.z };
+            default: return new float[0];
+        }
     }
 
     private SkyRecord CaptureSky(Material material)
@@ -169,6 +274,11 @@ public sealed partial class StageOneExporter
         var scaler = canvas.GetComponent<CanvasScaler>();
         var mask = image.GetComponentInParent<Mask>();
         var rect = mask != null ? (RectTransform)mask.transform : image.rectTransform;
+        var relativeCenter = rect.InverseTransformPoint(image.rectTransform.TransformPoint(image.rectTransform.rect.center)) - (Vector3)rect.rect.center;
+        var maskImage = mask != null ? mask.GetComponent<Image>() : null;
+        var maskSprite = maskImage != null ? maskImage.sprite : null;
+        var maskUv = maskSprite != null ? UnityEngine.Sprites.DataUtility.GetOuterUV(maskSprite) : new Vector4(0, 0, 1, 1);
+        string maskTexture = maskSprite != null ? assets[Reference(maskSprite.texture)].originalFile : "";
         var icons = FindPlayComponents<SpriteRenderer>(roots).Where(item => item.enabled && item.sprite != null &&
             (camera.cullingMask & (1 << item.gameObject.layer)) != 0).Select(item =>
         {
@@ -185,7 +295,8 @@ public sealed partial class StageOneExporter
         }).ToArray();
         return new MinimapRecord
         {
-            rotation = camera.transform.rotation, offset = follow.offset, smooth = follow.smoothSpeed,
+            initialPosition = camera.transform.position, rotation = camera.transform.rotation,
+            offset = follow.offset, smooth = follow.smoothSpeed,
             fov = camera.fieldOfView, orthographic = camera.orthographic, size = camera.orthographicSize,
             near = camera.nearClipPlane, far = camera.farClipPlane, mask = camera.cullingMask,
             clear = camera.backgroundColor, clearFlags = (int)camera.clearFlags,
@@ -193,6 +304,8 @@ public sealed partial class StageOneExporter
             canvasSize = scaler.referenceResolution, match = scaler.matchWidthOrHeight,
             anchor = (rect.anchorMin + rect.anchorMax) * 0.5f, position = rect.anchoredPosition,
             dimensions = rect.sizeDelta, pivot = rect.pivot, capturedRect = rect.rect.size,
+            uiRotation = rect.localEulerAngles.z, contentDimensions = image.rectTransform.rect.size,
+            contentCenter = relativeCenter, maskTexture = maskTexture, maskUv = maskUv,
             uvRect = image.uvRect, useMask = mask != null,
             arrowOffset = arrow.offset, arrowOrigin = arrow.transform.position, arrowRotation = arrow.transform.rotation,
             arrowOnlyYaw = arrow.syncOnlyYRotation,
@@ -201,7 +314,7 @@ public sealed partial class StageOneExporter
         };
     }
 
-    private static ClothRecord CaptureCloth(SkinnedMeshRenderer renderer)
+    private ClothRecord CaptureCloth(SkinnedMeshRenderer renderer, bool reference)
     {
         var cloth = renderer.GetComponent<Cloth>();
         var settings = renderer.GetComponent<SoftBody3D>();
@@ -219,8 +332,27 @@ public sealed partial class StageOneExporter
             renderer.BakeMesh(sampled, false);
             var unscaledPose = sampled.vertices;
             renderer.BakeMesh(sampled, true);
+            var bindPose = renderer.sharedMesh.vertices;
+            Vector3[] boneRelative = null;
+            if (renderer.rootBone != null)
+            {
+                var root = renderer.rootBone;
+                // BakeMesh without scale compensation already contains renderer scale.
+                Quaternion inverse = Quaternion.Inverse(root.rotation);
+                Quaternion rotation = inverse * renderer.transform.rotation;
+                Vector3 offset = inverse * (renderer.transform.position - root.position);
+                boneRelative = unscaledPose.Select(position => rotation * position + offset).ToArray();
+            }
+            if (reference)
+            {
+                WriteJson("reference/cloth-geometry.json", new ClothGeometryRecord
+                {
+                    simulation = simulation, unscaledPose = unscaledPose,
+                    scaledPose = sampled.vertices, bindPose = bindPose, boneRelative = boneRelative,
+                });
+            }
             float bestFit = float.PositiveInfinity;
-            foreach (var vertices in new[] { renderer.sharedMesh.vertices, unscaledPose, sampled.vertices })
+            foreach (var vertices in new[] { boneRelative, bindPose, unscaledPose, sampled.vertices }.Where(value => value != null))
             {
                 float summedError = 0, maxError = 0;
                 var mapping = new int[vertices.Length];
@@ -291,53 +423,166 @@ public sealed partial class StageOneExporter
                 meshScale = startScale, size = size, clip = idle.name },
             new ComparisonRecord { name = "water", position = idlePosition,
                 meshScale = startScale, size = size, clip = idle.name },
+            new ComparisonRecord { name = "lens", position = idlePosition,
+                meshScale = startScale, size = size, clip = idle.name },
+            new ComparisonRecord { name = "perspective", position = idlePosition,
+                meshScale = startScale, size = size, clip = idle.name },
+            new ComparisonRecord { name = "map-turn", position = idlePosition,
+                meshScale = startScale, size = size, clip = idle.name },
+            new ComparisonRecord { name = "start", position = idlePosition,
+                meshScale = startScale, size = size, clip = idle.name },
         };
     }
 
     private void WriteUnityReferences(Camera camera, Camera minimap, TopDownCameraFollow mapFollow, MinimapArrow arrow,
-        Animator animator, MainCamera_Action follow, ComparisonRecord[] cases, AnimationClip idle, AnimationClip jump, GameObject water)
+        Animator animator, MainCamera_Action follow, ComparisonRecord[] cases, AnimationClip idle, AnimationClip jump,
+        GameObject water, SkinnedMeshRenderer player, Color initialColor, float lightness)
     {
         var target = follow.target;
-        Vector3 offset = Quaternion.Euler(follow.pitch, follow.yaw, 0) * follow.offset;
-        foreach (var sample in cases)
+        // The editor Cloth keeps its previous simulation mesh. Render a fresh skinned pose
+        // from a disposable copy of the same rig; gameplay also disables Cloth during scaling.
+        var rig = Object.Instantiate(target.gameObject, target.parent);
+        string animatorPath = AnimationUtility.CalculateTransformPath(animator.transform, target);
+        string skinPath = AnimationUtility.CalculateTransformPath(player.transform, target);
+        var rigAnimator = (string.IsNullOrEmpty(animatorPath) ? rig.transform : rig.transform.Find(animatorPath))
+            .GetComponent<Animator>();
+        var rigSkin = (string.IsNullOrEmpty(skinPath) ? rig.transform : rig.transform.Find(skinPath))
+            .GetComponent<SkinnedMeshRenderer>();
+        foreach (var renderer in rig.GetComponentsInChildren<Renderer>())
         {
-            water.SetActive(sample.name == "water");
-            target.position = sample.position;
-            target.localScale = Vector3.one * sample.meshScale;
-            AnimationClip clip = sample.clip == jump.name ? jump : idle;
-            clip.SampleAnimation(animator.gameObject, sample.time);
-            camera.transform.position = sample.position + offset;
-            camera.orthographicSize = sample.size;
-            minimap.transform.position = sample.position + mapFollow.offset;
-            arrow.transform.position = sample.position + arrow.offset;
-            if (arrow.syncOnlyYRotation)
+            renderer.enabled = false;
+        }
+        foreach (var cloth in rig.GetComponentsInChildren<Cloth>())
+        {
+            Object.DestroyImmediate(cloth);
+        }
+        var drawable = new GameObject("Stage 4 pose comparison");
+        drawable.layer = player.gameObject.layer;
+        drawable.transform.SetParent(rigSkin.transform, false);
+        var poseFilter = drawable.AddComponent<MeshFilter>();
+        var poseRenderer = drawable.AddComponent<MeshRenderer>();
+        poseRenderer.shadowCastingMode = player.shadowCastingMode;
+        poseRenderer.receiveShadows = player.receiveShadows;
+        var pose = new Mesh();
+        bool originalPlayerEnabled = player.enabled;
+        player.enabled = false;
+        Quaternion startRotation = target.rotation;
+        Vector3 offset = Quaternion.Euler(follow.pitch, follow.yaw, 0) * follow.offset;
+        var cameraData = camera.GetUniversalAdditionalCameraData();
+        bool originalPostProcessing = cameraData.renderPostProcessing;
+        var originalDepth = cameraData.requiresDepthOption;
+        var lensObject = new GameObject("Stage 4 lens comparison");
+        var volume = lensObject.AddComponent<Volume>();
+        var profile = ScriptableObject.CreateInstance<VolumeProfile>();
+        volume.isGlobal = true;
+        volume.priority = 100;
+        volume.sharedProfile = profile;
+        var trialLens = profile.Add<LensDistortion>(true);
+        trialLens.intensity.value = -0.45f;
+        volume.enabled = false;
+        Material authored = player.sharedMaterial;
+        var liveMaterial = new Material(authored);
+        liveMaterial.SetColor("_BaseColor_01", initialColor);
+        liveMaterial.SetColor("_BaseColor_02", Color.Lerp(initialColor, Color.white, lightness));
+        liveMaterial.SetColor("_FresnelColor", initialColor);
+        try
+        {
+            foreach (var sample in cases)
             {
-                Vector3 angle = arrow.transform.eulerAngles;
-                arrow.transform.rotation = Quaternion.Euler(angle.x, target.eulerAngles.y, angle.z);
+                water.SetActive(sample.name == "water");
+                poseRenderer.sharedMaterial = sample.name == "start" ? liveMaterial : authored;
+                cameraData.requiresDepthOption = water.activeSelf ? CameraOverrideOption.On : originalDepth;
+                volume.enabled = sample.name == "lens";
+                cameraData.renderPostProcessing = originalPostProcessing || volume.enabled;
+                rig.transform.position = sample.position;
+                rig.transform.rotation = sample.name == "map-turn" ? Quaternion.Euler(0, 90, 0) * startRotation : startRotation;
+                rig.transform.localScale = Vector3.one * sample.meshScale;
+                AnimationClip clip = sample.clip == jump.name ? jump : idle;
+                clip.SampleAnimation(rigAnimator.gameObject, sample.time);
+                rigSkin.BakeMesh(pose, useScale: true);
+                poseFilter.sharedMesh = pose;
+                camera.transform.position = sample.position + offset;
+                camera.orthographic = sample.name != "perspective";
+                camera.orthographicSize = sample.size;
+                minimap.transform.position = sample.position + mapFollow.offset;
+                arrow.transform.position = sample.position + arrow.offset;
+                if (arrow.syncOnlyYRotation)
+                {
+                    Vector3 angle = arrow.transform.eulerAngles;
+                    arrow.transform.rotation = Quaternion.Euler(angle.x, rig.transform.eulerAngles.y, angle.z);
+                }
+                else
+                {
+                    arrow.transform.rotation = rig.transform.rotation;
+                }
+                RenderReference(camera, 1280, 720, $"reference/unity-{sample.name}.png", warm: true);
+                if (sample.name == "water")
+                {
+                    var waterRenderer = water.GetComponent<MeshRenderer>();
+                    Material material = waterRenderer.sharedMaterial;
+                    Debug.Log($"Stage 4 water fixture: {material.shader.name}, supported={material.shader.isSupported}, " +
+                        $"queue={material.renderQueue}, passes={string.Join(",", Enumerable.Range(0, material.passCount).Select(material.GetPassName))}, " +
+                        $"screen position={camera.WorldToScreenPoint(waterRenderer.bounds.center)}, scene={water.scene.path}");
+                }
+                if (sample.name == "idle" || sample.name == "map-turn")
+                {
+                    string suffix = sample.name == "idle" ? "" : "-turn";
+                    RenderReference(minimap, minimap.targetTexture.width, minimap.targetTexture.height,
+                        $"reference/unity-minimap{suffix}.png");
+                }
+                if (sample.name == "idle")
+                {
+                    RenderSkyReference(camera, 1280, 720, "reference/unity-sky.png");
+                    RenderSkyReference(minimap, minimap.targetTexture.width, minimap.targetTexture.height,
+                        "reference/unity-minimap-sky.png");
+                }
             }
-            else
-            {
-                arrow.transform.rotation = target.rotation;
-            }
-            RenderReference(camera, 1280, 720, $"reference/unity-{sample.name}.png");
-            if (sample.name == "idle")
-            {
-                RenderReference(minimap, minimap.targetTexture.width, minimap.targetTexture.height, "reference/unity-minimap.png");
-            }
+        }
+        finally
+        {
+            cameraData.renderPostProcessing = originalPostProcessing;
+            cameraData.requiresDepthOption = originalDepth;
+            player.enabled = originalPlayerEnabled;
+            Object.DestroyImmediate(rig);
+            Object.DestroyImmediate(pose);
+            Object.DestroyImmediate(liveMaterial);
+            Object.DestroyImmediate(lensObject);
+            Object.DestroyImmediate(trialLens);
+            Object.DestroyImmediate(profile);
         }
     }
 
-    private void RenderReference(Camera camera, int width, int height, string path)
+    private void RenderSkyReference(Camera camera, int width, int height, string path)
     {
-        var render = RenderTexture.GetTemporary(width, height, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+        var mask = camera.cullingMask;
+        try
+        {
+            camera.cullingMask = 0;
+            RenderReference(camera, width, height, path, warm: true);
+        }
+        finally
+        {
+            camera.cullingMask = mask;
+        }
+    }
+
+    private void RenderReference(Camera camera, int width, int height, string path, bool warm = false)
+    {
+        // An LDR target clips HDR graph output before the camera's Neutral pass.
+        var render = RenderTexture.GetTemporary(width, height, 24, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear);
         var before = RenderTexture.active;
         var target = camera.targetTexture;
+        var readback = new Texture2D(width, height, TextureFormat.RGBAHalf, false, true);
         var rgb = new Texture2D(width, height, TextureFormat.RGB24, false);
         try
         {
-            var request = new UniversalRenderPipeline.SingleCameraRequest { destination = render };
+            var request = new RenderPipeline.StandardRequest { destination = render };
             if (RenderPipeline.SupportsRenderRequest(camera, request))
             {
+                if (warm)
+                {
+                    RenderPipeline.SubmitRenderRequest(camera, request);
+                }
                 RenderPipeline.SubmitRenderRequest(camera, request);
             }
             else
@@ -346,7 +591,11 @@ public sealed partial class StageOneExporter
                 camera.Render();
             }
             RenderTexture.active = render;
-            rgb.ReadPixels(new Rect(0, 0, width, height), 0, 0);
+            readback.ReadPixels(new Rect(0, 0, width, height), 0, 0);
+            var pixels = readback.GetPixels().Select(color => (Color32)new Color(
+                Mathf.LinearToGammaSpace(color.r), Mathf.LinearToGammaSpace(color.g), Mathf.LinearToGammaSpace(color.b), 1)).ToArray();
+            rgb.SetPixels32(pixels);
+            rgb.Apply();
             File.WriteAllBytes(Destination(path), rgb.EncodeToPNG());
         }
         finally
@@ -354,6 +603,7 @@ public sealed partial class StageOneExporter
             RenderTexture.active = before;
             camera.targetTexture = target;
             RenderTexture.ReleaseTemporary(render);
+            Object.DestroyImmediate(readback);
             Object.DestroyImmediate(rgb);
         }
     }
@@ -363,16 +613,35 @@ public sealed partial class StageOneExporter
         public string unityVersion;
         public int cameraMask, clearFlags, shadowResolution;
         public float lightIntensity, shadowStrength, shadowBias, shadowNormalBias, shadowDistance, perspectiveFov;
-        public bool softShadows;
+        public float[] shadowSplits;
+        public float reflectionIntensity, playerLightness;
+        public bool softShadows, orthographic;
         public Color clearColor, lightColor, ambientSky, ambientGround;
         public Vector3 lightDirection;
+        public Vector4[] ambientProbe;
         public SkyRecord sky;
         public LensRecord lens;
+        public PostRecord post;
         public MinimapRecord minimap;
         public ClothRecord cloth;
         public PoseRecord idle, walk, jump;
+        public TransitionRecord[] playerTransitions;
         public DrawRecord waterProbe;
         public ComparisonRecord[] cases;
+    }
+    [Serializable] private sealed class TransitionRecord
+    {
+        public float blendSeconds, exitSeconds;
+        public bool looping;
+    }
+    [Serializable] private sealed class PostRecord
+    {
+        public string tonemapping = "None";
+        public int bloomIterations;
+        public float bloomIntensity, bloomThreshold, bloomScatter, vignetteIntensity, vignetteSmoothness;
+        public bool vignetteRounded;
+        public Vector2 vignetteCenter = new Vector2(0.5f, 0.5f);
+        public Color vignetteColor = Color.black;
     }
     [Serializable] private sealed class SkyRecord
     {
@@ -389,14 +658,16 @@ public sealed partial class StageOneExporter
     }
     [Serializable] private sealed class MinimapRecord
     {
-        public Vector3 offset, arrowOffset, arrowOrigin;
+        public Vector3 initialPosition, offset, arrowOffset, arrowOrigin;
         public Quaternion rotation, arrowRotation;
         public bool orthographic, useMask, arrowOnlyYaw;
-        public float fov, near, far, smooth, size, match;
+        public float fov, near, far, smooth, size, match, uiRotation;
         public int mask, width, height, clearFlags;
         public Color clear;
-        public Vector2 canvasSize, anchor, position, dimensions, capturedRect, pivot;
+        public Vector2 canvasSize, anchor, position, dimensions, capturedRect, pivot, contentDimensions, contentCenter;
         public Rect uvRect;
+        public string maskTexture;
+        public Vector4 maskUv;
         public string[] arrowIds;
         public IconRecord[] icons;
     }
@@ -415,6 +686,10 @@ public sealed partial class StageOneExporter
         public float[] distances;
         public int sourceCount, rebuildFrames;
         public float maximumVertexDifference, damping, stretching, bending, velocityScale, accelerationScale;
+    }
+    [Serializable] private sealed class ClothGeometryRecord
+    {
+        public Vector3[] simulation, unscaledPose, scaledPose, bindPose, boneRelative;
     }
     [Serializable] private sealed class ComparisonRecord
     {

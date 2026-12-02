@@ -65,7 +65,7 @@ public:
     void Absorb(ColorType type, std::size_t jelly = 0);
     void ContactScale(std::size_t collider, bool entered);
     bool DrinkMilk();
-    void Update(double seconds, const Commands& commands);
+    void Update(double seconds, const Commands& commands, bool suspendTimer = false);
     void UpdateUnscaled(double seconds);
     ColorType Classify(glm::ivec3 color) const;
     const Status& GetState() const { return status; }

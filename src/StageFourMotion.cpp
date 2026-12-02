@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <map>
+#include <numeric>
 #include <set>
 #include <stdexcept>
 
@@ -47,6 +48,62 @@ Cloth::Cloth(const StageAsset::Geometry& rest, const std::vector<float>& limits,
                 if (opposite != other && bendEdges.emplace(std::min(opposite, other), std::max(opposite, other)).second) {
                     edges.push_back({opposite, other, bending});
                 }
+            }
+        }
+    }
+
+    std::vector<std::size_t> parents(points.size());
+    std::iota(parents.begin(), parents.end(), std::size_t{0});
+    const auto root = [&](std::size_t index) {
+        while (parents[index] != index) {
+            parents[index] = parents[parents[index]];
+            index = parents[index];
+        }
+        return index;
+    };
+    for (const auto& edge : edges) {
+        parents[root(edge.first)] = root(edge.second);
+    }
+    std::vector<bool> hasPin(points.size());
+    for (std::size_t index = 0; index < points.size(); ++index) {
+        if (points[index].limit <= 0) {
+            hasPin[root(index)] = true;
+        }
+    }
+    std::map<std::size_t, std::vector<std::size_t>> islands;
+    for (std::size_t index = 0; index < points.size(); ++index) {
+        const auto component = root(index);
+        if (!hasPin[component]) {
+            islands[component].push_back(index);
+        }
+    }
+    for (auto& island : islands) {
+        unpinnedIslands.push_back(std::move(island.second));
+    }
+}
+
+void Cloth::AnchorUnpinnedIslands()
+{
+    // Edge distances do not prevent a disconnected piece from falling as a whole.
+    // Keep its center attached to the sampled bones while preserving relative deformation.
+    for (const auto& island : unpinnedIslands) {
+        glm::vec3 centerOffset(0);
+        for (const auto index : island) {
+            centerOffset += points[index].offset;
+        }
+        centerOffset /= static_cast<float>(island.size());
+        float rangeScale = 1;
+        for (const auto index : island) {
+            auto& point = points[index];
+            point.offset -= centerOffset;
+            const float distance = glm::length(point.offset);
+            if (distance > point.limit) {
+                rangeScale = std::min(rangeScale, point.limit / distance);
+            }
+        }
+        if (rangeScale < 1) {
+            for (const auto index : island) {
+                points[index].offset *= rangeScale;
             }
         }
     }
@@ -122,6 +179,7 @@ std::vector<StageAsset::Vertex> Cloth::Update(const std::vector<StageAsset::Vert
                 point.offset *= point.limit / distance;
             }
         }
+        AnchorUnpinnedIslands();
     }
     auto result = pose;
     for (std::size_t index = 0; index < result.size(); ++index) {

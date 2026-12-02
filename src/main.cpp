@@ -90,20 +90,38 @@ int wmain(int argc, wchar_t** argv)
     const auto hasMode = [&](const wchar_t* name) {
         return argc > 1 && std::wcscmp(argv[1], name) == 0;
     };
-    const bool wholeMap = hasMode(L"--stage3-play") || hasMode(L"--stage3-verify");
-    if (wholeMap || hasMode(L"--stage2-play") || hasMode(L"--stage2-verify")) {
-        const bool verify = hasMode(L"--stage2-verify") || hasMode(L"--stage3-verify");
+    if (argc == 1) {
+        const auto executable = std::filesystem::absolute(argv[0]).parent_path();
+        const auto developmentData = std::filesystem::path(L"build/unity-export/Stage 4 \ud654\uba74");
+        for (const auto& data : {executable / L"content", developmentData,
+                executable.parent_path().parent_path().parent_path() / developmentData}) {
+            if (std::filesystem::exists(data / L"presentation.json") &&
+                std::filesystem::exists(data / L"play.json")) {
+                return RunPlayScene(data, {}, {}, false, false, 5, {});
+            }
+        }
+    }
+    const bool stageFive = hasMode(L"--stage5-play") || hasMode(L"--stage5-verify");
+    const bool stageFour = hasMode(L"--stage4-play") || hasMode(L"--stage4-verify");
+    const bool stageThree = hasMode(L"--stage3-play") || hasMode(L"--stage3-verify");
+    if (stageFive || stageFour || stageThree || hasMode(L"--stage2-play") || hasMode(L"--stage2-verify")) {
+        const bool verify = hasMode(L"--stage2-verify") || hasMode(L"--stage3-verify") ||
+            hasMode(L"--stage4-verify") || hasMode(L"--stage5-verify");
         if (argc < 3 || argc % 2 == 0) {
-            std::fprintf(stderr, "Usage: JellyGameOpenGL --stage2-play or --stage3-play <export> [--trace <csv>] [--capture <ppm>] [--checkpoint scale]\n");
+            std::fprintf(stderr, "Usage: JellyGameOpenGL --stage{2,3,4,5}-{play,verify} <export> [--trace <csv>] "
+                "[--capture <png-or-ppm>] [--checkpoint scale] [--view <comparison-or-screen>]\n");
             return 1;
         }
         std::filesystem::path trace, capture;
+        std::wstring_view view;
         bool checkpoint = false;
         for (int index = 3; index < argc; index += 2) {
             if (std::wcscmp(argv[index], L"--trace") == 0) {
                 trace = argv[index + 1];
             } else if (!verify && std::wcscmp(argv[index], L"--capture") == 0) {
                 capture = argv[index + 1];
+            } else if (!verify && (stageFour || stageFive) && std::wcscmp(argv[index], L"--view") == 0) {
+                view = argv[index + 1];
             } else if (!verify && std::wcscmp(argv[index], L"--checkpoint") == 0 &&
                        std::wcscmp(argv[index + 1], L"scale") == 0) {
                 checkpoint = true;
@@ -112,7 +130,11 @@ int wmain(int argc, wchar_t** argv)
                 return 1;
             }
         }
-        return RunPlayScene(argv[2], trace, capture, checkpoint, verify, wholeMap);
+        if (!view.empty() && (capture.empty() || checkpoint)) {
+            std::fprintf(stderr, "Comparison views require --capture and cannot be combined with --checkpoint.\n");
+            return 1;
+        }
+        return RunPlayScene(argv[2], trace, capture, checkpoint, verify, stageFive ? 5 : stageFour ? 4 : stageThree ? 3 : 2, view);
     }
 
     if (argc > 1 && std::wcscmp(argv[1], L"--stage1-sample") == 0) {

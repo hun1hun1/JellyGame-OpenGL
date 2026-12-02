@@ -362,6 +362,10 @@ struct PhysicsWorld::Impl final : PxUserControllerHitReport, PxQueryFilterCallba
 
     void onShapeHit(const PxControllerShapeHit& hit) override
     {
+        if (hit.dir.y < 0 && hit.worldNormal.y > 0 &&
+            std::any_of(scaleBodies.begin(), scaleBodies.end(), [&](const auto& body) { return body.actor == hit.actor; })) {
+            supportedByScale = true;
+        }
         const auto edible = jellyIndices.find(hit.actor);
         if (edible != jellyIndices.end()) {
             pending.push_back(edible->second);
@@ -508,7 +512,7 @@ struct PhysicsWorld::Impl final : PxUserControllerHitReport, PxQueryFilterCallba
     glm::vec3 spawn, center{};
     float pushPower, originalScale = 1, playerScale = 1, baseRadius = 0, baseHeight = 0;
     float stepOffset = 0, skinWidth = 0, minimumMove = 0, scaleDepth = 0;
-    bool onScale = false;
+    bool onScale = false, supportedByScale = false;
     PxDefaultAllocator allocator;
     PxDefaultErrorCallback errors;
     Handle<PxFoundation> foundation;
@@ -561,6 +565,7 @@ void PhysicsWorld::PlacePlayer(glm::vec3 position)
     const auto center = position + impl->center * impl->playerScale;
     impl->player->setPosition(PxExtendedVec3(center.x, center.y, center.z));
     impl->player->invalidateCache();
+    impl->supportedByScale = false;
 }
 
 void PhysicsWorld::SetPlayerScale(float scale)
@@ -580,10 +585,13 @@ void PhysicsWorld::SetPlayerScale(float scale)
 MoveResult PhysicsWorld::MovePlayer(glm::vec3 delta, float seconds)
 {
     impl->pushed.clear();
+    impl->supportedByScale = false;
     impl->moveDirection = glm::dot(delta, delta) > 0 ? Px(glm::normalize(delta)) : PxVec3(0);
     const auto flags = impl->player->move(Px(delta), impl->minimumMove, seconds, PxControllerFilters(nullptr, impl.get()));
     impl->StartPending();
-    return {PlayerPosition(), flags.isSet(PxControllerCollisionFlag::eCOLLISION_DOWN),
+    const bool grounded = flags.isSet(PxControllerCollisionFlag::eCOLLISION_DOWN);
+    impl->supportedByScale = impl->supportedByScale && grounded;
+    return {PlayerPosition(), grounded,
         flags.isSet(PxControllerCollisionFlag::eCOLLISION_UP)};
 }
 
@@ -657,8 +665,14 @@ void PhysicsWorld::DispatchContacts(float seconds, glm::quat playerRotation, Ses
 {
     const PxConvexMeshGeometry playerMesh(impl->playerTrigger, PxMeshScale(PxVec3(impl->playerScale / impl->originalScale)));
     const PxTransform playerPose(Px(PlayerPosition()), Px(glm::normalize(playerRotation)));
-    const bool onScale = PxGeometryQuery::overlap(playerMesh, playerPose,
-        impl->scaleTrigger.geometry.any(), impl->scaleTrigger.pose);
+    bool onScale = Overlaps(impl->scaleTrigger, playerMesh, playerPose);
+    if (!onScale && impl->supportedByScale) {
+        // The CCT keeps a scale-dependent gap above its support. Bridge only that gap
+        // while the moving plate is supporting the controller.
+        PxGeomSweepHit hit;
+        onScale = PxGeometryQuery::sweep(PxVec3(0, -1, 0), impl->player->getContactOffset(),
+            playerMesh, playerPose, impl->scaleTrigger.geometry.any(), impl->scaleTrigger.pose, hit);
+    }
     if (onScale != impl->onScale) {
         game.ContactScale(1, onScale);
         impl->onScale = onScale;

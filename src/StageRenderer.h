@@ -247,6 +247,7 @@ void main()
         glUniform2fv(scale, 1, glm::value_ptr(material.scale));
         glUniform2fv(offset, 1, glm::value_ptr(material.offset));
         glUniform1i(mode, drawMode);
+        glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, material.texture ? material.texture->handle : 0);
     }
 
@@ -282,6 +283,41 @@ inline void Capture(const fs::path& path, int width, int height)
     for (int row = height - 1; row >= 0; --row) {
         image.write(reinterpret_cast<const char*>(pixels.data() + static_cast<std::size_t>(row) * width * 3), width * 3);
     }
+}
+
+inline void CaptureImage(IWICImagingFactory* factory, const fs::path& path, int width, int height)
+{
+    if (path.extension() != L".png") {
+        Capture(path, width, height);
+        return;
+    }
+    const auto stride = static_cast<UINT>(width * 3);
+    std::vector<BYTE> pixels(static_cast<std::size_t>(stride) * height);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, width, height, GL_BGR, GL_UNSIGNED_BYTE, pixels.data());
+    for (int row = 0; row < height / 2; ++row) {
+        const auto first = pixels.begin() + static_cast<std::ptrdiff_t>(row) * stride;
+        const auto last = pixels.begin() + static_cast<std::ptrdiff_t>(height - 1 - row) * stride;
+        std::swap_ranges(first, first + stride, last);
+    }
+    ComPtr<IWICStream> stream;
+    ComPtr<IWICBitmapEncoder> encoder;
+    ComPtr<IWICBitmapFrameEncode> frame;
+    CheckImageResult(factory->CreateStream(&stream), path);
+    CheckImageResult(stream->InitializeFromFilename(path.c_str(), GENERIC_WRITE), path);
+    CheckImageResult(factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder), path);
+    CheckImageResult(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache), path);
+    CheckImageResult(encoder->CreateNewFrame(&frame, nullptr), path);
+    CheckImageResult(frame->Initialize(nullptr), path);
+    CheckImageResult(frame->SetSize(width, height), path);
+    auto format = GUID_WICPixelFormat24bppBGR;
+    CheckImageResult(frame->SetPixelFormat(&format), path);
+    if (format != GUID_WICPixelFormat24bppBGR) {
+        throw std::runtime_error("PNG encoder did not accept the screen pixel format.");
+    }
+    CheckImageResult(frame->WritePixels(height, stride, static_cast<UINT>(pixels.size()), pixels.data()), path);
+    CheckImageResult(frame->Commit(), path);
+    CheckImageResult(encoder->Commit(), path);
 }
 
 struct GlfwLifetime {

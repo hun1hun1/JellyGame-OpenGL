@@ -63,7 +63,11 @@ Json ReadJson(const fs::path& path)
     if (!stream) {
         throw std::runtime_error("Cannot read " + path.u8string());
     }
-    return Json::parse(stream);
+    try {
+        return Json::parse(stream);
+    } catch (const Json::parse_error& error) {
+        throw std::runtime_error(path.u8string() + ": " + error.what());
+    }
 }
 
 template<typename T>

@@ -2,6 +2,43 @@
 
 Unity로 제작한 JellyGame을 Windows x64 C++17 및 OpenGL 3.3 Core로 이식하는 프로젝트입니다.
 
+## VS Code에서 구성 및 빌드
+
+Visual Studio 2022의 **C++를 사용한 데스크톱 개발**, CMake 및 vcpkg를 설치하고 `VCPKG_ROOT`를 vcpkg 설치 폴더로 설정합니다. VS Code에서 프로젝트 폴더를 열고 CMake Tools 명령 **CMake: Select Configure Preset**에서 **Visual Studio 2022 x64**를, **CMake: Select Build Preset**에서 **Visual Studio 2022 x64 Release**를 선택합니다. PC별 vcpkg 또는 CMake 경로는 Git에서 제외하는 `CMakeUserPresets.json`에서 설정할 수 있습니다.
+
+```powershell
+cmake --preset vs2022-x64
+cmake --build --preset vs2022-x64-release
+```
+
+프리셋의 출력 폴더는 `build/vs2022-x64`입니다. `build` 아래에는 Unity 실행용 데이터와 비교 이미지도 들어 있으므로, VS Code에서 전체 `build` 폴더를 지우는 메뉴를 실행하기 전에 대상 경로를 확인합니다.
+
+## 5단계 타이틀과 게임 실행
+
+저장소 루트의 PowerShell에서 실행합니다.
+
+```powershell
+$exe = '.\build\vs2022-x64\Release\JellyGameOpenGL.exe'
+$data = '.\build\unity-export\Stage 4 화면'
+& $exe --stage5-play $data
+```
+
+아무 키로 로딩을 시작하고, 메인 메뉴에서 **Start**를 클릭합니다. 프롤로그 그림 세 장이 각각 멈춘 뒤 키를 한 번씩 누르면 게임이 시작됩니다. 게임에서 `Esc`로 설정을 열고 닫거나 우측의 물음표로 도움말을 열 수 있습니다. 설정과 결과에서 **다시 하기**를 누르면 새 판이 시작됩니다. 게임이나 결과에서 `Tab`을 누르면 **타이틀로**와 **게임 종료** 메뉴가 열립니다.
+
+실행 파일 옆에 5단계까지 추출한 데이터를 `content` 폴더로 두면 실행 인수 없이 타이틀로 들어갑니다. 개발 폴더에서도 기존 추출 위치를 자동으로 찾습니다. [5단계 에셋 생성 및 검증](tools/unity-export/README.md#5단계-화면과-오디오)
+
+## 4단계 게임 화면 실행
+
+저장소 루트의 PowerShell에서 실행합니다.
+
+```powershell
+$exe = '.\build\vs2022-x64\Release\JellyGameOpenGL.exe'
+$data = '.\build\unity-export\Stage 4 화면'
+& $exe --stage4-play $data
+```
+
+2단계의 조작 키에 더해 `F6`으로 직교·원근 투영을 전환하고, `F8`으로 렌즈 왜곡을 미리 볼 수 있습니다. 고정 카메라 비교 화면은 `--view idle --capture <PNG 경로>`로 저장하며, 같은 폴더에 `*.minimap.png`를 함께 생성합니다. [원본 Unity 데이터 추출과 화면 비교](tools/unity-export/README.md#4단계-게임-화면)
+
 ## 3단계 전체 맵 실행
 
 저장소 루트에서 다음 명령을 실행합니다.
@@ -30,10 +67,18 @@ $data = '.\build\unity-export\Stage 2 플레이'
 | `Space` | 점프합니다. 젤리와 부딪히면 흡수를 시작합니다. |
 | `P` | 일시정지 또는 재개합니다. |
 | `R`, 숫자 `1`∼`5` | 원본의 색·레벨 리셋과 레벨 지정 경로를 실행합니다. |
-| `O` | 판정 색과 레벨에 목표값을 넣습니다. 저울이 눌린 뒤 조건을 판정합니다. |
+| `O` | 테스트 입력입니다. 저울이 읽는 색과 레벨을 목표값으로 설정합니다. |
 | `Enter`, `F5`, `Esc` | 결과에서 재시작, 즉시 재시작, 창 닫기에 사용합니다. |
 
 저울을 직접 시험하려면 `& $exe --stage2-play $data --checkpoint scale`로 실행한 뒤 저울 위에서 `O`를 누릅니다. `--trace <CSV 경로>`로 이벤트를 기록할 수 있습니다.
+
+## 저울 클리어 판정
+
+저울판이 끝까지 눌리고 플레이어가 접촉을 유지하는 동안, 판정 색과 현재 레벨이 목표 색 및 목표 레벨과 동시에 일치하면 성공합니다. 목표에 도달한 뒤 색이나 레벨이 바뀌면 저울은 갱신된 값을 사용합니다. 성공 판정 시점의 경과 시간이 120초 이하면 별 3개, 초과하면 별 2개입니다.
+
+일반적인 색 변화에서는 약 0.5초의 보간이 끝난 다음 업데이트에 판정 색이 갱신됩니다. 그전에는 HUD나 모델에 보이는 색과 저울이 읽는 색이 다를 수 있습니다. 흰 젤리를 흡수하면 판정 색이 즉시 흰색으로 초기화됩니다.
+
+`O`는 저울 밖에서도 판정 색과 현재 레벨을 목표값으로 설정합니다. 이 입력으로 바뀐 값은 다음 색·레벨 갱신이나 세션 초기화 전까지 판정에 쓰일 수 있습니다. `O`를 눌러도 모델의 색과 크기는 직접 바뀌지 않습니다. [Unity 기준 빌드 기록](Unity_기준_빌드_기록.md)
 
 ## 1단계 테스트 씬 실행
 

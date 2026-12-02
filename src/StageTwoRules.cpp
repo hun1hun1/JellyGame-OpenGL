@@ -167,7 +167,7 @@ void Session::ContactScale(std::size_t collider, bool entered)
     }
 }
 
-void Session::Update(double seconds, const Commands& commands)
+void Session::Update(double seconds, const Commands& commands, bool suspendTimer)
 {
     if (status.outcome != Outcome::Playing) {
         return;
@@ -231,6 +231,9 @@ void Session::Update(double seconds, const Commands& commands)
             Emit("SuccessResult", status.stars);
             return;
         }
+    }
+    if (suspendTimer) {
+        return;
     }
     if (status.remaining <= 0) {
         status.outcome = Outcome::Failing;

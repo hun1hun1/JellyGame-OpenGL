@@ -25,10 +25,12 @@ private:
     };
 
     void ClearMotion();
+    void AnchorUnpinnedIslands();
 
     std::vector<Point> points;
     std::vector<Edge> edges;
     std::vector<std::size_t> groups;
+    std::vector<std::vector<std::size_t>> unpinnedIslands;
     std::vector<unsigned int> indices;
     float damping;
     int rebuild, remaining = 0;

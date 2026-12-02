@@ -7,12 +7,15 @@ find_package(glm CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
 find_package(unofficial-omniverse-physx-sdk CONFIG REQUIRED)
 find_package(recastnavigation CONFIG REQUIRED)
+find_path(MINIAUDIO_INCLUDE_DIR miniaudio.h REQUIRED)
 
 add_executable(JellyGameOpenGL src/main.cpp src/StageOneSample.cpp src/StageTwoPhysics.cpp
     src/StageTwoRules.cpp src/StageTwoGame.cpp src/StageTwoRender.cpp src/StageThreeRules.cpp
-    src/StageThreeNavigation.cpp src/StageThreeAgent.cpp src/StageThreeVerify.cpp)
+    src/StageThreeNavigation.cpp src/StageThreeAgent.cpp src/StageThreeVerify.cpp
+    src/StageFourRender.cpp src/StageFourMotion.cpp src/StageFive.cpp src/StageFiveAudio.cpp)
 target_compile_features(JellyGameOpenGL PRIVATE cxx_std_17)
 target_compile_definitions(JellyGameOpenGL PRIVATE GLFW_INCLUDE_NONE)
+target_include_directories(JellyGameOpenGL PRIVATE "${MINIAUDIO_INCLUDE_DIR}")
 target_link_libraries(JellyGameOpenGL PRIVATE glfw glad::glad glm::glm-header-only
     nlohmann_json::nlohmann_json unofficial::omniverse-physx-sdk::sdk RecastNavigation::Recast
     RecastNavigation::Detour windowscodecs ole32)
@@ -38,4 +41,10 @@ if(BUILD_TESTING)
     target_include_directories(StageThreeRulesTest PRIVATE src)
     target_link_libraries(StageThreeRulesTest PRIVATE glm::glm-header-only)
     add_test(NAME StageThreeRules COMMAND StageThreeRulesTest)
+
+    add_executable(StageFourMotionTest tests/StageFourMotionTest.cpp src/StageFourMotion.cpp)
+    target_compile_features(StageFourMotionTest PRIVATE cxx_std_17)
+    target_include_directories(StageFourMotionTest PRIVATE src)
+    target_link_libraries(StageFourMotionTest PRIVATE glm::glm-header-only nlohmann_json::nlohmann_json)
+    add_test(NAME StageFourMotion COMMAND StageFourMotionTest)
 endif()

@@ -7,6 +7,7 @@
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 namespace StageTwo {
@@ -217,11 +218,18 @@ void Game::UpdateCamera(float seconds)
     cameraPosition = destination + (change + temporary) * decay;
 }
 
-void Game::Advance(double seconds, const Input& input)
+void Game::SetPaused(bool value)
 {
-    if (input.togglePause && session.GetState().outcome == Outcome::Playing) {
-        paused = !paused;
+    if (paused != value && session.GetState().outcome == Outcome::Playing) {
+        paused = value;
         Emit(paused ? "Paused" : "Resumed");
+    }
+}
+
+void Game::Advance(double seconds, const Input& input, bool suspendTimer)
+{
+    if (input.togglePause) {
+        SetPaused(!paused);
     }
     const bool playing = !paused && session.GetState().outcome == Outcome::Playing;
     clock.Advance(seconds, playing ? 1.0 : 0.0, [&](const FrameEvent& frame) {
@@ -247,7 +255,7 @@ void Game::Advance(double seconds, const Input& input)
                     constexpr std::array<std::string_view, 3> events{"Idle", "Move", "Jump"};
                     Emit(events.at(static_cast<std::size_t>(motor.GetMode())));
                 }
-                session.Update(frame.deltaSeconds, input.commands);
+                session.Update(frame.deltaSeconds, input.commands, suspendTimer);
                 world->SetPlayerScale(session.GetState().modelScale);
                 world->SetScaleDepth(session.GetState().scaleDepth);
             }
@@ -262,6 +270,46 @@ void Game::Advance(double seconds, const Input& input)
             break;
         }
     });
+}
+
+void VerifyGrownScale(const std::filesystem::path& root, const Json& scene, EventSink report)
+{
+    constexpr double step = 1.0 / 60;
+    const auto scaleCenter = WorldVector(scene.at("scaleTrigger").at("boundsCenter"));
+    Game game(root, scene, 14, std::move(report));
+    const auto tick = [&](int frames) {
+        for (int frame = 0; frame < frames; ++frame) {
+            game.Advance(step, {});
+        }
+    };
+    for (const int level : {4, 5}) {
+        if (level != 4) {
+            game.Restart(14);
+        }
+        game.GetSession().Restart(14, Goal{ColorType::Red, level});
+        Input grow;
+        grow.commands.directLevel = level;
+        game.Advance(step, grow);
+        tick(static_cast<int>(std::ceil(game.GetSession().GetRules().growthSeconds / step)) + 2);
+        const auto& state = game.GetSession().GetState();
+        Require(state.level == level && std::abs(state.modelScale - game.GetSession().GetRules().scales.at(level - 1)) < 0.001f,
+            "Grown scale verification did not reach the requested physical player size.");
+        game.PlacePlayer(scaleCenter + glm::vec3(0, 30, 0));
+        tick(180);
+        const auto position = game.GetPlayer().GetPosition();
+        Require(glm::distance(glm::vec2(position.x, position.z), glm::vec2(scaleCenter.x, scaleCenter.z)) < 0.1f &&
+            position.y > scaleCenter.y, "The grown player did not land over the scale.");
+        Input match;
+        match.commands.setTarget = true;
+        game.Advance(step, match);
+        tick(120);
+        if (state.outcome != Outcome::Success || state.stars != 3) {
+            throw std::runtime_error("Lv." + std::to_string(level) + " pressed O above the scale at y=" +
+                std::to_string(position.y) + "; pressed depth was " + std::to_string(state.scaleDepth) +
+                ", judged color was " + std::string(ColorName(game.GetSession().Classify(state.judgedColor))) + ".");
+        }
+    }
+    std::cout << "Lv.4 and Lv.5 land on the physical scale, press it and clear with O.\n";
 }
 
 void VerifyPlay(const std::filesystem::path& root, const Json& scene, EventSink report)

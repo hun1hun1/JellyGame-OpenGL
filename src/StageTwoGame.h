@@ -14,7 +14,8 @@ class Game {
 public:
     Game(const std::filesystem::path& root, const StageAsset::Json& scene, std::uint32_t seed, EventSink report = {});
     void Restart(std::uint32_t seed);
-    void Advance(double seconds, const Input& input);
+    void Advance(double seconds, const Input& input, bool suspendTimer = false);
+    void SetPaused(bool value);
     void PlacePlayer(glm::vec3 position);
     void PlaceAtScale();
 
@@ -48,4 +49,5 @@ private:
 
 std::string_view ColorName(ColorType type);
 void VerifyPlay(const std::filesystem::path& root, const StageAsset::Json& scene, EventSink report = {});
+void VerifyGrownScale(const std::filesystem::path& root, const StageAsset::Json& scene, EventSink report = {});
 }
