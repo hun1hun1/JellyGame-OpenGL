@@ -20,7 +20,8 @@ public sealed partial class StageOneExporter
         string extension = Path.GetExtension(path).ToLowerInvariant();
         if (path.StartsWith("Assets/", StringComparison.Ordinal) && File.Exists(path) &&
             (asset is AudioClip || asset is AudioMixer || asset is Texture2D || asset is Cubemap || asset is Sprite ||
-                asset is Font || asset is TMPro.TMP_FontAsset || asset is TextAsset && extension == ".csv" ||
+                asset is Font || asset is TMPro.TMP_FontAsset || asset is UnityEngine.AI.NavMeshData ||
+                asset is TextAsset && extension == ".csv" ||
                 extension == ".fbx" || extension == ".anim" || extension == ".controller" ||
                 extension == ".overridecontroller"))
         {

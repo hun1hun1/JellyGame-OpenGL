@@ -104,8 +104,8 @@ bool Overlaps(const ShapeGeometry& volume, const PxGeometry& geometry, const PxT
 }
 
 struct PhysicsWorld::Impl final : PxUserControllerHitReport, PxQueryFilterCallback {
-    Impl(const fs::path& root, const Json& source, EventSink report, std::uint32_t seed)
-        : root(root), report(std::move(report)), spawn(WorldVector(source.at("spawn"))),
+    Impl(const ContentSource& content, const Json& source, EventSink report, std::uint32_t seed)
+        : content(content), report(std::move(report)), spawn(WorldVector(source.at("spawn"))),
           pushPower(source.at("pushPower")), random(seed)
     {
         foundation = Own(PxCreateFoundation(PX_PHYSICS_VERSION, allocator, errors), "foundation");
@@ -162,7 +162,7 @@ struct PhysicsWorld::Impl final : PxUserControllerHitReport, PxQueryFilterCallba
     PxConvexMesh* CookConvex(const Json& source, const glm::mat4& transform)
     {
         const auto id = source.at("id").get<std::string>();
-        const auto mesh = LoadGeometry(root / fs::u8path(source.at("meshFile").get<std::string>()), id);
+        const auto mesh = content.LoadGeometry(fs::u8path(source.at("meshFile").get<std::string>()), id);
         std::vector<PxVec3> vertices;
         vertices.reserve(mesh.vertices.size());
         for (const auto& vertex : mesh.vertices) {
@@ -184,7 +184,7 @@ struct PhysicsWorld::Impl final : PxUserControllerHitReport, PxQueryFilterCallba
     PxTriangleMesh* CookTriangles(const Json& source, const glm::mat4& transform)
     {
         const auto id = source.at("id").get<std::string>();
-        auto mesh = LoadGeometry(root / fs::u8path(source.at("meshFile").get<std::string>()), id);
+        auto mesh = content.LoadGeometry(fs::u8path(source.at("meshFile").get<std::string>()), id);
         std::vector<PxVec3> vertices;
         vertices.reserve(mesh.vertices.size());
         for (const auto& vertex : mesh.vertices) {
@@ -507,7 +507,7 @@ struct PhysicsWorld::Impl final : PxUserControllerHitReport, PxQueryFilterCallba
         }
     }
 
-    fs::path root;
+    ContentSource content;
     EventSink report;
     glm::vec3 spawn, center{};
     float pushPower, originalScale = 1, playerScale = 1, baseRadius = 0, baseHeight = 0;
@@ -548,7 +548,12 @@ struct PhysicsWorld::Impl final : PxUserControllerHitReport, PxQueryFilterCallba
 };
 
 PhysicsWorld::PhysicsWorld(const fs::path& root, const Json& scene, EventSink report, std::uint32_t seed)
-    : impl(std::make_unique<Impl>(root, scene, std::move(report), seed))
+    : PhysicsWorld(ContentSource(root), scene, std::move(report), seed)
+{
+}
+
+PhysicsWorld::PhysicsWorld(const ContentSource& content, const Json& scene, EventSink report, std::uint32_t seed)
+    : impl(std::make_unique<Impl>(content, scene, std::move(report), seed))
 {
 }
 

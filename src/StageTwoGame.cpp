@@ -19,57 +19,6 @@ glm::vec3 WorldVector(const Json& value)
     return UnitySpace::ConvertVector(Vec3(value));
 }
 
-glm::ivec3 Color32(const Json& color)
-{
-    return {color.at("r"), color.at("g"), color.at("b")};
-}
-
-Rules ReadRules(const Json& source)
-{
-    Rules rules;
-    rules.scales = source.at("scales").get<std::vector<float>>();
-    if (rules.scales.size() != 5 || std::any_of(rules.scales.begin(), rules.scales.end(), [](float scale) { return scale <= 0; })) {
-        throw std::runtime_error("play.json: expected five positive original level scales.");
-    }
-    for (const auto& effect : source.at("effects")) {
-        rules.effects.at(effect.at("type").get<std::size_t>()) = glm::ivec3(Vec3(effect.at("rgb")));
-    }
-    for (const auto& entry : source.at("colorRules")) {
-        const auto type = entry.at("type").get<std::size_t>();
-        rules.colors.at(type) = {entry.at("minPrimary"), entry.at("primaryDifference"), entry.at("minComposite")};
-        rules.goalColors.at(type) = glm::ivec3(glm::round(glm::vec3(Color(entry.at("color"))) * 255.0f));
-    }
-    rules.initialView = Color32(source.at("initialView"));
-    rules.initialJudged = Color32(source.at("initialJudged"));
-    rules.maxImpurity = source.at("maxImpurity");
-    rules.maxDifference = source.at("maxDifference");
-    rules.darkness = source.at("darkness");
-    rules.growthCount = source.at("growthCount");
-    rules.scorePerJelly = source.at("scorePerJelly");
-    rules.targetScore = source.at("targetScore");
-    rules.spawnScale = source.at("playerScale");
-    rules.baseMoveSpeed = source.at("moveSpeed");
-    rules.baseJumpForce = source.at("jump");
-    rules.jumpBonus = source.at("jumpBonus");
-    rules.initialCameraSize = source.at("cameraSize");
-    rules.baseCameraSize = source.at("baseSize");
-    rules.cameraStep = source.at("cameraStep");
-    rules.scaleDepth = source.at("scaleDepth");
-    rules.scaleSpeed = source.at("scaleSpeed");
-    rules.limitSeconds = source.at("limitSeconds");
-    rules.starSeconds = source.at("starSeconds");
-    rules.growthSeconds = source.at("growthSeconds");
-    rules.shrinkSeconds = source.at("shrinkSeconds");
-    rules.cameraGrowSeconds = source.at("cameraGrowSeconds");
-    rules.cameraShrinkSeconds = source.at("cameraShrinkSeconds");
-    const auto& fail = source.at("failure");
-    if (fail.at("callback") != "OnFailAnimationFinished" || fail.at("frames").empty()) {
-        throw std::runtime_error("play.json: missing original failure clip or callback.");
-    }
-    rules.failEventSeconds = fail.at("eventSeconds");
-    return rules;
-}
-
 float StepAxis(float current, float requested, float delta)
 {
     if (current * requested < 0) {
@@ -128,7 +77,7 @@ void VerifyController(const std::filesystem::path& root, const Json& source)
         world.MovePlayer({0, -0.06f, 0}, 0.02f);
     }
     const float baseHeight = world.PlayerPosition().y;
-    Require(baseHeight > 1.4f && baseHeight < 1.9f, "PhysX capsule did not settle on the comparison floor.");
+    Require(baseHeight > 1.4f && baseHeight < 1.9f, "Capsule did not settle on the comparison floor.");
     float peak = baseHeight;
     for (int frame = 0; frame < 100; ++frame) {
         const auto result = world.MovePlayer({0.1f, -0.04f, 0}, 0.02f);
@@ -147,7 +96,7 @@ void VerifyController(const std::filesystem::path& root, const Json& source)
             << ", dy=" << displacement.y << ", player x=" << player.x << ", y=" << player.y << '\n';
         throw std::runtime_error("Controller push did not apply the sphere impulse.");
     }
-    std::cout << "PhysX CCT floor, 0.30 m step, 15 degree ramp and sphere impulse verified\n";
+    std::cout << "Controller floor, 0.30 m step, 15 degree ramp and sphere impulse verified\n";
 }
 }
 
@@ -159,8 +108,13 @@ std::string_view ColorName(ColorType type)
 }
 
 Game::Game(const std::filesystem::path& root, const Json& scene, std::uint32_t seed, EventSink report)
-    : root(root), scene(scene), report(std::move(report)), clock(scene.at("fixedSeconds"), scene.at("maximumSeconds")),
-      session(ReadRules(scene), seed, this->report), world(std::make_unique<PhysicsWorld>(root, scene, this->report, seed)),
+    : Game(ContentSource(root), scene, seed, std::move(report))
+{
+}
+
+Game::Game(const ContentSource& content, const Json& scene, std::uint32_t seed, EventSink report)
+    : content(content), scene(scene), report(std::move(report)), runtime(scene, seed, this->report),
+      world(std::make_unique<PhysicsWorld>(content, scene, this->report, seed)),
       motor(MakeMotor(WorldVector(scene.at("spawn")))), cameraRotation(Rotation(scene.at("cameraRotation"))),
       cameraOffset(WorldVector(scene.at("cameraOffset"))), cameraPosition(motor.GetPosition() + cameraOffset),
       smoothSeconds(scene.at("cameraSmooth"))
@@ -198,11 +152,10 @@ void Game::Restart(std::uint32_t seed)
 {
     // PhysX has one process-wide foundation. Release the old scene before constructing a new session.
     world.reset();
-    world = std::make_unique<PhysicsWorld>(root, scene, report, seed);
-    session.Restart(seed);
-    clock = FrameClock(scene.at("fixedSeconds"), scene.at("maximumSeconds"));
+    world = std::make_unique<PhysicsWorld>(content, scene, report, seed);
+    runtime.Restart(seed);
     inputAxes = glm::vec2(0);
-    paused = false;
+    fixedSteps = 0;
     PlacePlayer(WorldVector(scene.at("spawn")));
 }
 
@@ -220,19 +173,12 @@ void Game::UpdateCamera(float seconds)
 
 void Game::SetPaused(bool value)
 {
-    if (paused != value && session.GetState().outcome == Outcome::Playing) {
-        paused = value;
-        Emit(paused ? "Paused" : "Resumed");
-    }
+    runtime.SetPaused(value);
 }
 
 void Game::Advance(double seconds, const Input& input, bool suspendTimer)
 {
-    if (input.togglePause) {
-        SetPaused(!paused);
-    }
-    const bool playing = !paused && session.GetState().outcome == Outcome::Playing;
-    clock.Advance(seconds, playing ? 1.0 : 0.0, [&](const FrameEvent& frame) {
+    runtime.Advance(seconds, input, suspendTimer, [&](const FrameEvent& frame, bool playing) {
         const float delta = static_cast<float>(frame.deltaSeconds);
         switch (frame.phase) {
         case FramePhase::FixedUpdate:
@@ -240,35 +186,35 @@ void Game::Advance(double seconds, const Input& input, bool suspendTimer)
             break;
         case FramePhase::Physics:
             world->Simulate(delta);
+            ++fixedSteps;
             break;
         case FramePhase::PhysicsEvents:
-            world->DispatchContacts(delta, motor.GetRotation(), session);
+            world->DispatchContacts(delta, motor.GetRotation(), GetSession());
             break;
         case FramePhase::Update:
             if (playing) {
                 world->AdvanceMap(delta);
                 inputAxes = {StepAxis(inputAxes.x, input.axes.x, delta), StepAxis(inputAxes.y, input.axes.y, delta)};
                 const auto before = motor.GetMode();
-                motor.Update(delta, {inputAxes, input.jump}, cameraRotation, session.GetState().moveSpeed,
-                    session.GetState().jumpForce, [&](glm::vec3 displacement) { return world->MovePlayer(displacement, delta); });
+                const auto& status = GetSession().GetState();
+                motor.Update(delta, {inputAxes, input.jump}, cameraRotation, status.moveSpeed, status.jumpForce,
+                    [&](glm::vec3 displacement) { return world->MovePlayer(displacement, delta); });
                 if (before != motor.GetMode()) {
                     constexpr std::array<std::string_view, 3> events{"Idle", "Move", "Jump"};
                     Emit(events.at(static_cast<std::size_t>(motor.GetMode())));
                 }
-                session.Update(frame.deltaSeconds, input.commands, suspendTimer);
-                world->SetPlayerScale(session.GetState().modelScale);
-                world->SetScaleDepth(session.GetState().scaleDepth);
             }
             break;
         case FramePhase::LateUpdate:
             UpdateCamera(delta);
             break;
         case FramePhase::Ui:
-            session.UpdateUnscaled(frame.deltaSeconds);
-            break;
         case FramePhase::Input:
             break;
         }
+    }, [&](const Status& status) {
+        world->SetPlayerScale(status.modelScale);
+        world->SetScaleDepth(status.scaleDepth);
     });
 }
 

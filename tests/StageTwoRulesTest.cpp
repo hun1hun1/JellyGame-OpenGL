@@ -1,4 +1,5 @@
 #include "StageTwoRules.h"
+#include "GameRandom.h"
 
 #include <cmath>
 #include <iostream>
@@ -181,6 +182,9 @@ void CheckMovement()
 int main()
 {
     try {
+        std::mt19937 random(47);
+        Require(GameRandom::Below(random, 6) == 0 && GameRandom::Below(random, 2) == 1,
+            "Seed 47 must select the reference Windows goal on every platform.");
         CheckAbsorption();
         CheckGrowthAndColors();
         CheckResultAndRestart();

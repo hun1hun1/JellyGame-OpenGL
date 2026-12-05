@@ -14,6 +14,8 @@ class PhysicsWorld {
 public:
     PhysicsWorld(const std::filesystem::path& root, const StageAsset::Json& scene, EventSink report = {},
         std::uint32_t seed = 0);
+    PhysicsWorld(const StageAsset::ContentSource& content, const StageAsset::Json& scene, EventSink report = {},
+        std::uint32_t seed = 0);
     ~PhysicsWorld();
     PhysicsWorld(const PhysicsWorld&) = delete;
     PhysicsWorld& operator=(const PhysicsWorld&) = delete;

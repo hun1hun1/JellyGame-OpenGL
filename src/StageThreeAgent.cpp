@@ -1,5 +1,6 @@
 #include "StageThreeAgent.h"
 
+#include "GameRandom.h"
 #include "UnitySpace.h"
 
 #include <algorithm>
@@ -16,10 +17,16 @@ float Heading(glm::vec3 direction)
 
 glm::vec3 RandomInsideSphere(std::mt19937& random)
 {
+#ifndef JELLYGAME_PORTABLE_MAP_RANDOM
     std::uniform_real_distribution<float> axis(-1, 1);
+#endif
     glm::vec3 value;
     do {
+#ifdef JELLYGAME_PORTABLE_MAP_RANDOM
+        value = {GameRandom::Range(random, -1, 1), GameRandom::Range(random, -1, 1), GameRandom::Range(random, -1, 1)};
+#else
         value = {axis(random), axis(random), axis(random)};
+#endif
     } while (glm::dot(value, value) > 1);
     return value;
 }
@@ -37,7 +44,11 @@ Agent::Agent(const Json& data, glm::quat initialRotation, std::mt19937& random)
         waypoints.push_back(UnitySpace::ConvertVector(Vec3(value)));
     }
     if (waypoints.empty()) {
+#ifdef JELLYGAME_PORTABLE_MAP_RANDOM
+        priority = GameRandom::Below(random, 100);
+#else
         priority = std::uniform_int_distribution<int>(0, 99)(random);
+#endif
     }
     heading = initialHeading = Heading(initialRotation * glm::vec3(0, 0, -1));
 }
@@ -94,7 +105,11 @@ AgentMotion Agent::Advance(const Navigation& navigation, float seconds,
         if (corner >= path.size()) {
             arrived = !path.empty();
             waiting = true;
+#ifdef JELLYGAME_PORTABLE_MAP_RANDOM
+            waitRemaining = IsPatrol() ? wait : GameRandom::Range(random, minWait, maxWait);
+#else
             waitRemaining = IsPatrol() ? wait : std::uniform_real_distribution<float>(minWait, maxWait)(random);
+#endif
             velocity = glm::vec3(0);
             path.clear();
         } else {

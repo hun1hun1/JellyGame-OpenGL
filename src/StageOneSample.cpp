@@ -24,136 +24,6 @@
 #include <string>
 #include <vector>
 
-namespace StageAsset {
-namespace fs = std::filesystem;
-
-glm::vec2 Vec2(const Json& value)
-{
-    return {value.at("x").get<float>(), value.at("y").get<float>()};
-}
-
-glm::vec3 Vec3(const Json& value)
-{
-    return {Vec2(value), value.at("z").get<float>()};
-}
-
-glm::vec4 Color(const Json& value)
-{
-    return {value.at("r").get<float>(), value.at("g").get<float>(),
-        value.at("b").get<float>(), value.at("a").get<float>()};
-}
-
-glm::quat Rotation(const Json& value)
-{
-    return {value.at("w").get<float>(), Vec3(value)};
-}
-
-glm::mat4 ModelMatrix(const Json& value)
-{
-    glm::mat4 matrix(1);
-    for (int column = 0; column < 4; ++column) {
-        matrix[column] = {Vec3(value.at(column)), value.at(column).at("w").get<float>()};
-    }
-    return UnitySpace::ConvertMatrix(matrix);
-}
-
-Json ReadJson(const fs::path& path)
-{
-    std::ifstream stream(path);
-    if (!stream) {
-        throw std::runtime_error("Cannot read " + path.u8string());
-    }
-    try {
-        return Json::parse(stream);
-    } catch (const Json::parse_error& error) {
-        throw std::runtime_error(path.u8string() + ": " + error.what());
-    }
-}
-
-template<typename T>
-T ReadBinary(std::ifstream& stream)
-{
-    T value{};
-    stream.read(reinterpret_cast<char*>(&value), sizeof(value));
-    return value;
-}
-
-std::uint32_t ReadCount(std::ifstream& stream, std::uint32_t maximum)
-{
-    const auto count = ReadBinary<std::uint32_t>(stream);
-    if (count > maximum) {
-        throw std::runtime_error("Invalid JGM1 array size.");
-    }
-    return count;
-}
-
-Geometry LoadGeometry(const fs::path& path, const std::string& id)
-{
-    try {
-        std::ifstream stream(path, std::ios::binary);
-        stream.exceptions(std::ios::failbit | std::ios::badbit);
-        if (ReadBinary<std::uint32_t>(stream) != 0x314D474A) {
-            throw std::runtime_error("Expected JGM1 geometry.");
-        }
-        Geometry geometry;
-        const auto vertexCount = ReadCount(stream, 10'000'000);
-        geometry.vertices.resize(vertexCount);
-        for (auto& vertex : geometry.vertices) {
-            const float x = ReadBinary<float>(stream);
-            const float y = ReadBinary<float>(stream);
-            const float z = ReadBinary<float>(stream);
-            vertex.position = UnitySpace::ConvertVector({x, y, z});
-        }
-        const auto normalCount = ReadCount(stream, vertexCount);
-        for (unsigned int index = 0; index < normalCount; ++index) {
-            const float x = ReadBinary<float>(stream), y = ReadBinary<float>(stream), z = ReadBinary<float>(stream);
-            geometry.vertices[index].normal = UnitySpace::ConvertVector({x, y, z});
-        }
-        const auto tangentCount = ReadCount(stream, vertexCount);
-        for (unsigned int index = 0; index < tangentCount; ++index) {
-            const float x = ReadBinary<float>(stream), y = ReadBinary<float>(stream);
-            const float z = ReadBinary<float>(stream), w = ReadBinary<float>(stream);
-            geometry.vertices[index].tangent = UnitySpace::ConvertTangent({x, y, z, w});
-        }
-        for (int channel = 0; channel < 8; ++channel) {
-            const auto size = ReadCount(stream, vertexCount);
-            if (channel == 0) {
-                for (unsigned int index = 0; index < size; ++index) {
-                    geometry.vertices[index].uv.x = ReadBinary<float>(stream);
-                    geometry.vertices[index].uv.y = ReadBinary<float>(stream);
-                    stream.seekg(8, std::ios::cur);
-                }
-            } else {
-                stream.seekg(static_cast<std::streamoff>(size) * 16, std::ios::cur);
-            }
-        }
-        stream.seekg(static_cast<std::streamoff>(ReadCount(stream, vertexCount)) * 16, std::ios::cur);
-        const auto submeshCount = ReadCount(stream, 1024);
-        for (unsigned int submesh = 0; submesh < submeshCount; ++submesh) {
-            if (ReadBinary<std::uint32_t>(stream) != 0) {
-                throw std::runtime_error("Sample rendering and collision expect triangles.");
-            }
-            const auto count = ReadCount(stream, 30'000'000);
-            if (count % 3 != 0) {
-                throw std::runtime_error("Incomplete triangle in index buffer.");
-            }
-            std::vector<unsigned int> indices(count);
-            for (auto& index : indices) {
-                index = ReadBinary<std::uint32_t>(stream);
-                if (index >= vertexCount) {
-                    throw std::runtime_error("Mesh index outside vertex buffer.");
-                }
-            }
-            UnitySpace::ConvertTriangles(indices);
-            geometry.submeshes.push_back({static_cast<unsigned int>(geometry.indices.size()), count});
-            geometry.indices.insert(geometry.indices.end(), indices.begin(), indices.end());
-        }
-        return geometry;
-    } catch (const std::exception& error) {
-        throw std::runtime_error(path.u8string() + " (" + id + "): " + error.what());
-    }
-}
-}
 
 namespace {
 using namespace StageAsset;
@@ -186,7 +56,8 @@ float BoxHitDistance(const Json& floor, const glm::vec3& origin, const glm::vec3
 float MeshHitDistance(const fs::path& root, const Json& floor, const glm::vec3& origin, const glm::vec3& direction)
 {
     const auto id = floor.at("meshId").get<std::string>();
-    const auto catalog = ReadJson(root / "assets.json");
+    const ContentSource content(root);
+    const auto catalog = content.ReadJson("assets.json");
     const auto& assets = catalog.at("assets");
     const auto asset = std::find_if(assets.begin(), assets.end(),
         [&](const Json& item) { return item.at("id") == id; });
@@ -194,7 +65,7 @@ float MeshHitDistance(const fs::path& root, const Json& floor, const glm::vec3& 
         throw std::runtime_error("assets.json: missing collider mesh " + id + " on " +
             floor.at("colliderId").get<std::string>());
     }
-    const auto geometry = LoadGeometry(root / fs::u8path(asset->at("dataFile").get<std::string>()), id);
+    const auto geometry = content.LoadGeometry(fs::u8path(asset->at("dataFile").get<std::string>()), id);
     const auto model = ModelMatrix(floor.at("localToWorld"));
     float nearest = std::numeric_limits<float>::infinity();
     for (std::size_t i = 0; i < geometry.indices.size(); i += 3) {
@@ -266,8 +137,9 @@ const char* PhaseName(FramePhase phase)
 
 int RenderSample(const fs::path& root, const fs::path& capturePath, const fs::path& tracePath)
 {
-    const auto sample = ReadJson(root / "sample.json");
-    const auto engine = ReadJson(root / "engine.json");
+    const ContentSource content(root);
+    const auto sample = content.ReadJson("sample.json");
+    const auto engine = content.ReadJson("engine.json");
     VerifyFloorHit(root, sample);
     glfwSetErrorCallback([](int code, const char* message) { std::cerr << "GLFW " << code << ": " << message << '\n'; });
     if (!glfwInit()) {
@@ -301,7 +173,7 @@ int RenderSample(const fs::path& root, const fs::path& capturePath, const fs::pa
     std::map<std::string, std::shared_ptr<Texture>> textures;
     for (const auto& item : sample.at("draws")) {
         const auto id = item.at("id").get<std::string>();
-        const auto geometry = LoadGeometry(root / fs::u8path(item.at("meshFile").get<std::string>()), id);
+        const auto geometry = content.LoadGeometry(fs::u8path(item.at("meshFile").get<std::string>()), id);
         auto& draw = draws.emplace_back();
         draw.model = ModelMatrix(item.at("localToWorld"));
         if (item.at("role") == "player") {

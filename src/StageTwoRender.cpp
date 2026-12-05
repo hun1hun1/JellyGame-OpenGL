@@ -1,5 +1,6 @@
 #include "StageTwoRender.h"
 
+#include "GlfwPlayPlatform.h"
 #include "StageRenderer.h"
 #include "StageFourMotion.h"
 #include "StageFourRender.h"
@@ -31,7 +32,7 @@ struct PlayGraphics {
     {
         auto& entry = meshes[file];
         if (!entry) {
-            entry = std::make_shared<MeshBuffer>(LoadGeometry(root / fs::u8path(file), id));
+            entry = std::make_shared<MeshBuffer>(ContentSource(root).LoadGeometry(fs::u8path(file), id));
         }
         return entry;
     }
@@ -107,7 +108,7 @@ std::shared_ptr<MeshBuffer> AnimatedMesh(PlayGraphics& graphics, const Json& sou
 class PlayerVisual {
 public:
     PlayerVisual(const fs::path& root, const Json& player, const Json& visual)
-        : root(root), visual(visual), rest(LoadGeometry(root / fs::u8path(player.at("meshFile").get<std::string>()), "player")),
+        : content(root), visual(visual), rest(content.LoadGeometry(fs::u8path(player.at("meshFile").get<std::string>()), "player")),
           mesh(rest, true), cloth(rest, visual.at("cloth").at("distances").get<std::vector<float>>(),
               visual.at("cloth").at("damping"), visual.at("cloth").at("stretching"), visual.at("cloth").at("bending"),
               visual.at("cloth").at("rebuildFrames"))
@@ -228,7 +229,7 @@ private:
         if (found != frames.end()) {
             return found->second;
         }
-        return frames.emplace(file, LoadGeometry(root / fs::u8path(file), id)).first->second;
+        return frames.emplace(file, content.LoadGeometry(fs::u8path(file), id)).first->second;
     }
 
     std::vector<Vertex> Sample(const Json& animation, float seconds, bool loop)
@@ -252,7 +253,7 @@ private:
         return result;
     }
 
-    fs::path root;
+    ContentSource content;
     const Json& visual;
     Geometry rest;
     MeshBuffer mesh;
@@ -378,40 +379,8 @@ private:
     Material text;
 };
 
-struct Keyboard {
-    std::array<bool, GLFW_KEY_LAST + 1> previous{};
-
-    bool Press(GLFWwindow* window, int key)
-    {
-        const bool current = glfwGetKey(window, key) == GLFW_PRESS;
-        const bool pressed = current && !previous.at(key);
-        previous.at(key) = current;
-        return pressed;
-    }
-
-    Input Read(GLFWwindow* window)
-    {
-        const auto held = [&](int first, int second) {
-            return glfwGetKey(window, first) == GLFW_PRESS || glfwGetKey(window, second) == GLFW_PRESS;
-        };
-        Input input;
-        input.axes.x = static_cast<float>(held(GLFW_KEY_D, GLFW_KEY_RIGHT) - held(GLFW_KEY_A, GLFW_KEY_LEFT));
-        input.axes.y = static_cast<float>(held(GLFW_KEY_W, GLFW_KEY_UP) - held(GLFW_KEY_S, GLFW_KEY_DOWN));
-        input.jump = Press(window, GLFW_KEY_SPACE);
-        input.togglePause = Press(window, GLFW_KEY_P);
-        input.commands.setTarget = Press(window, GLFW_KEY_O);
-        input.commands.reset = Press(window, GLFW_KEY_R);
-        for (int level = 1; level <= 5; ++level) {
-            if (Press(window, GLFW_KEY_0 + level)) {
-                input.commands.directLevel = level;
-            }
-        }
-        return input;
-    }
-};
-
 int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture, bool checkpoint, EventSink report,
-    const std::wstring_view viewName, bool stageFive)
+    const std::wstring_view viewName, bool stageFive, const UserFiles& userFiles)
 {
     const bool wholeMap = scene.value("wholeMap", false);
     const bool stageFour = scene.contains("visual") && scene.at("visual").is_object();
@@ -430,28 +399,8 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
             throw std::runtime_error("Unknown Stage 4 comparison view.");
         }
     }
-    glfwSetErrorCallback([](int code, const char* message) { std::cerr << "GLFW " << code << ": " << message << '\n'; });
-    if (!glfwInit()) {
-        throw std::runtime_error("GLFW initialization failed.");
-    }
-    const GlfwLifetime glfw;
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-    glfwWindowHint(GLFW_SRGB_CAPABLE, GLFW_TRUE);
-    glfwWindowHint(GLFW_VISIBLE, capture.empty() ? GLFW_TRUE : GLFW_FALSE);
-    std::unique_ptr<GLFWwindow, decltype(&glfwDestroyWindow)> window(
-        glfwCreateWindow(1280, 720, stageFive ? "JellyGame OpenGL" : stageFour ? "JellyGame OpenGL - Stage 4" :
-            wholeMap ? "JellyGame OpenGL - Full Map" : "JellyGame OpenGL - Stage 2",
-            nullptr, nullptr), glfwDestroyWindow);
-    if (!window) {
-        throw std::runtime_error("OpenGL play window creation failed.");
-    }
-    glfwMakeContextCurrent(window.get());
-    if (!gladLoadGLLoader(reinterpret_cast<GLADloadproc>(glfwGetProcAddress))) {
-        throw std::runtime_error("OpenGL function loading failed.");
-    }
-    glfwSwapInterval(1);
+    GlfwPlayPlatform platform(stageFive ? "JellyGame OpenGL" : stageFour ? "JellyGame OpenGL - Stage 4" :
+        wholeMap ? "JellyGame OpenGL - Full Map" : "JellyGame OpenGL - Stage 2", capture.empty());
     CheckImageResult(CoInitializeEx(nullptr, COINIT_MULTITHREADED), root);
     const ComLifetime com;
     ComPtr<IWICImagingFactory> images;
@@ -462,7 +411,7 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
     Hud hud(graphics, scene.at("font"));
     std::unique_ptr<StageFive::Presentation> presentation;
     if (stageFive) {
-        presentation = std::make_unique<StageFive::Presentation>(root, images.Get(), !capture.empty(), report);
+        presentation = std::make_unique<StageFive::Presentation>(root, images.Get(), !capture.empty(), report, userFiles);
         if (!viewName.empty()) {
             presentation->SetCaptureView(viewName);
         }
@@ -531,28 +480,39 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
             }
         }
     }
-    Keyboard keyboard;
-    double previous = glfwGetTime();
+    platform.ResetFrameTime();
     float sceneTime = capture.empty() ? 0.0f : 2.0f;
     const bool defaultProjection = !stageFour || scene.at("visual").value("orthographic", true);
     bool orthographic = defaultProjection && viewName != L"perspective", previewLens = viewName == L"lens";
-    while (!glfwWindowShouldClose(window.get())) {
-        glfwPollEvents();
-        if (!presentation && glfwGetKey(window.get(), GLFW_KEY_ESCAPE) == GLFW_PRESS) {
+    while (!platform.ShouldClose()) {
+        platform.PollEvents();
+        if (presentation && capture.empty() && !platform.IsFocused()) {
+            // The shipped Unity player suspends frame updates and audio in the background.
+            presentation->SetSuspended(true);
+            while (!platform.ShouldClose() && !platform.IsFocused()) {
+                platform.WaitEvents();
+            }
+            if (!platform.ShouldClose()) {
+                platform.DiscardInput();
+                presentation->SetSuspended(false);
+            }
+            platform.ResetFrameTime();
+            continue;
+        }
+        const auto frameInput = platform.ReadInput();
+        if (!presentation && frameInput.backHeld) {
             break;
         }
-        const double now = glfwGetTime();
-        const double seconds = now - previous;
-        const bool enter = keyboard.Press(window.get(), GLFW_KEY_ENTER);
-        const bool forceRestart = keyboard.Press(window.get(), GLFW_KEY_F5);
+        const auto seconds = platform.FrameSeconds();
         const auto state = game.GetSession().GetState().outcome;
         const auto command = presentation && capture.empty() ?
-            presentation->Update(window.get(), seconds, state == Outcome::Failing) : StageFive::Command::None;
+            presentation->Update(frameInput.screen, seconds, state == Outcome::Failing) : StageFive::Command::None;
         if (command == StageFive::Command::Exit) {
             break;
         }
         if (command == StageFive::Command::Restart ||
-            (!presentation && (forceRestart || (enter && (state == Outcome::Success || state == Outcome::Failure))))) {
+            (!presentation && (frameInput.restartPressed || (frameInput.enterPressed &&
+                (state == Outcome::Success || state == Outcome::Failure))))) {
             game.Restart(++seed);
             if (passes) {
                 passes->ResetCamera();
@@ -565,7 +525,7 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
                 game.PlaceAtScale();
             }
         }
-        auto input = keyboard.Read(window.get());
+        auto input = frameInput.game;
         const bool helpOpen = presentation && presentation->GetScreen() == StageFive::Screen::Help;
         if (presentation) {
             input.togglePause = false;
@@ -575,10 +535,10 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
             // The original timer lives with the HUD. The world keeps updating behind Help.
             game.SetPaused(!presentation->PlaysGame() && !helpOpen);
         }
-        if (!presentation && passes && keyboard.Press(window.get(), GLFW_KEY_F6)) {
+        if (!presentation && passes && frameInput.projectionPressed) {
             orthographic = !orthographic;
         }
-        if (!presentation && passes && keyboard.Press(window.get(), GLFW_KEY_F8)) {
+        if (!presentation && passes && frameInput.lensPressed) {
             previewLens = !previewLens;
         }
         if (capture.empty() && (!presentation || presentation->HasWorld())) {
@@ -595,11 +555,11 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
         const float delta = game.IsPaused() || game.GetSession().GetState().outcome != Outcome::Playing ? 0.0f :
             capture.empty() ? static_cast<float>(std::clamp(seconds, 0.0, 1.0 / 15)) : 1.0f / 60;
         sceneTime += delta;
-        previous = now;
-        int width = 0, height = 0;
-        glfwGetFramebufferSize(window.get(), &width, &height);
+        const auto framebufferSize = platform.FramebufferSize();
+        const auto width = framebufferSize.x;
+        const auto height = framebufferSize.y;
         if (width <= 0 || height <= 0) {
-            glfwWaitEvents();
+            platform.WaitEvents();
             continue;
         }
         if (presentation && !presentation->HasWorld()) {
@@ -608,7 +568,7 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
                 CaptureImage(images.Get(), capture, width, height);
                 return 0;
             }
-            glfwSwapBuffers(window.get());
+            platform.Present();
             continue;
         }
         const float aspect = static_cast<float>(width) / height;
@@ -744,7 +704,7 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
             }
             return 0;
         }
-        glfwSwapBuffers(window.get());
+        platform.Present();
     }
     return 0;
 }
@@ -838,23 +798,36 @@ int RunPlayScene(const fs::path& root, const fs::path& trace, const fs::path& ca
     bool scaleCheckpoint, bool verify, int stage, const std::wstring_view view)
 {
     try {
-        const auto scene = ReadJson(root / "play.json");
+        const auto scene = ContentSource(root).ReadJson("play.json");
         const bool wholeMap = stage >= 3;
         const bool visuals = scene.contains("visual") && scene.at("visual").is_object();
         if (scene.value("wholeMap", false) != wholeMap || visuals != (stage >= 4)) {
             throw std::runtime_error("The play.json export does not match the requested stage.");
         }
+        const UserFiles userFiles(stage == 5 && !verify && capture.empty() ? WindowsUserDirectory() : fs::path{});
+        const auto logPath = trace.empty() ? userFiles.RuntimeLog() : trace;
         std::ofstream log;
         if (!trace.empty()) {
-            log.open(trace);
             log.exceptions(std::ios::badbit | std::ios::failbit);
+        }
+        const auto checkLog = [&] {
+            if (log.fail()) {
+                std::cerr << "Unable to write the runtime log: " << logPath << '\n';
+                log.close();
+            }
+        };
+        if (!logPath.empty()) {
+            log.open(logPath);
             log << "sequence,event,value\n";
+            log.flush();
+            checkLog();
         }
         std::size_t sequence = 0;
         const auto report = [&](std::string_view event, std::size_t value) {
             if (log.is_open()) {
                 log << ++sequence << ',' << event << ',' << value << '\n';
                 log.flush();
+                checkLog();
             }
         };
         if (verify) {
@@ -872,7 +845,7 @@ int RunPlayScene(const fs::path& root, const fs::path& trace, const fs::path& ca
             }
             return 0;
         }
-        return RenderPlay(root, scene, capture, scaleCheckpoint, report, view, stage == 5);
+        return RenderPlay(root, scene, capture, scaleCheckpoint, report, view, stage == 5, userFiles);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

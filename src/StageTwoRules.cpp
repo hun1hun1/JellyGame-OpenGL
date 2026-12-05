@@ -1,5 +1,6 @@
 #include "StageTwoRules.h"
 
+#include "GameRandom.h"
 #include "UnitySpace.h"
 
 #include <algorithm>
@@ -32,8 +33,8 @@ Session::Session(Rules rules, std::uint32_t seed, EventSink report)
 void Session::Restart(std::uint32_t seed, std::optional<Goal> goal)
 {
     std::mt19937 random(seed);
-    const auto color = std::uniform_int_distribution<int>(0, 5)(random);
-    const auto level = std::uniform_int_distribution<int>(4, 5)(random);
+    const auto color = GameRandom::Below(random, 6);
+    const auto level = static_cast<int>(GameRandom::Below(random, 2)) + 4;
     const auto selected = goal.value_or(Goal{static_cast<ColorType>(color), level});
     status = {};
     status.targetType = selected.color;

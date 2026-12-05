@@ -1,0 +1,30 @@
+#version 450
+layout(set = 2, binding = 0) uniform sampler2D image;
+layout(location = 0) in vec2 uv;
+layout(location = 0) out vec4 color;
+layout(std140, set = 3, binding = 0) uniform Sprite {
+    vec4 tint;
+    vec4 params;
+};
+
+vec3 linearize(vec3 value)
+{
+    return mix(value / 12.92, pow((value + 0.055) / 1.055, vec3(2.4)), greaterThan(value, vec3(0.04045)));
+}
+
+void main()
+{
+    float alpha = 1.0;
+    float radius = length(uv - 0.5);
+    int kind = int(params.x);
+    if (kind == 1 || kind == 2) {
+        float edge = max(fwidth(radius), 0.001);
+        alpha = 1.0 - smoothstep(0.5 - edge, 0.5, radius);
+        if (kind == 2) alpha *= smoothstep(0.42 - edge, 0.42, radius);
+    } else if (kind == 3) {
+        float x = abs(uv.x - 0.5);
+        alpha = float((uv.y < 0.5 && x < 0.14) || (uv.y >= 0.5 && x <= (1.0 - uv.y) * 0.95));
+    }
+    vec4 source = texture(image, vec2(uv.x, 1.0 - uv.y)) * tint;
+    color = vec4(params.y > 0 ? linearize(source.rgb) : source.rgb, source.a * alpha);
+}

@@ -1,19 +1,48 @@
 #include "FrameClock.h"
+#include "PlatformFrame.h"
+#include "RuntimeSession.h"
+#include "StageTenTouch.h"
 #include "UnitySpace.h"
+#include "UserFiles.h"
 
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <cmath>
+#include <chrono>
+#include <filesystem>
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
 #include <vector>
 
 namespace {
+void CheckTouchControls();
 void Require(bool value, const char* message)
 {
     if (!value) {
         throw std::runtime_error(message);
     }
+}
+
+void CheckTouchControls()
+{
+    StageTen::TouchControls controls;
+    Require(!controls.Press(1, {0.5f, 0.5f}), "A tap in the world claimed a virtual control.");
+    Require(controls.Press(10, StageTen::moveCenter) && controls.Press(20, StageTen::jumpCenter),
+        "Movement and jump did not independently claim both fingers.");
+    controls.Move(10, StageTen::moveCenter + StageTen::moveRadius);
+    const auto axes = controls.Axes();
+    Require(axes.x > 0.7f && axes.y > 0.7f && glm::length(axes) <= 1.0001f,
+        "The diagonal stick should produce a bounded forward/right axis.");
+    controls.Release(20);
+    Require(controls.TakeJump() && !controls.TakeJump() && !controls.JumpHeld() && controls.Axes() == axes,
+        "A jump that starts and ends between frames must survive without releasing movement.");
+    controls.Release(10);
+    Require(controls.Axes() == glm::vec2(0), "Releasing the stick must clear the axis.");
+    Require(controls.Press(30, StageTen::jumpCenter), "Jump button could not be pressed after release.");
+    controls.Reset();
+    Require(!controls.TakeJump() && !controls.JumpHeld() && controls.Axes() == glm::vec2(0),
+        "Focus reset must clear queued and held controls.");
 }
 
 void CheckCoordinates()
@@ -90,13 +119,80 @@ void CheckClock()
     });
     Require(physicsSteps == 16, "The catch-up step count is wrong.");
 }
+
+void CheckPlatformFrame()
+{
+    PlatformFrame clock;
+    clock.Reset(10.0);
+    Require(std::abs(clock.Sample(10.025) - 0.025) < 1e-9, "Normal frame time was lost.");
+    clock.Reset(90.0);
+    Require(std::abs(clock.Sample(90.016) - 0.016) < 1e-9, "Background time leaked into the next frame.");
+    const auto canvas = CanvasViewport::Fit({{100, 0}, {1800, 1000}});
+    const auto center = canvas.ToCanvas({1000, 500});
+    Require(glm::length(center - glm::vec2(0.5f)) < 0.0001f, "Safe-area letterboxing shifted the UI hit point.");
+    Require(glm::length(canvas.ToSurface(center) - glm::vec2(1000, 500)) < 0.0001f,
+        "Drawing and hit testing use different transforms.");
+}
+
+void CheckSharedSession()
+{
+    StageTwo::Rules rules;
+    rules.scales = {2, 3, 4, 5, 6};
+    StageTwo::RuntimeSession runtime(rules, 0.02, 0.33, 47);
+    int steps = 0;
+    const auto advance = [&](const FrameEvent& frame, bool) { steps += frame.phase == FramePhase::Physics; };
+    const auto initial = runtime.RulesSession().GetState().remaining;
+    runtime.Advance(0.04, {}, true, advance);
+    Require(steps == 2 && runtime.RulesSession().GetState().remaining == initial,
+        "Help must suspend the countdown while the world advances.");
+    runtime.SetPaused(true);
+    runtime.Advance(0.5, {}, false, advance);
+    Require(steps == 2 && runtime.RulesSession().GetState().remaining == initial,
+        "Settings pause must keep the world and countdown stopped.");
+    runtime.SetPaused(false);
+    runtime.Advance(0.04, {}, false, advance);
+    Require(steps == 4 && runtime.RulesSession().GetState().remaining < initial,
+        "The world and countdown did not resume.");
+    runtime.Restart(48);
+    Require(runtime.RulesSession().GetState().remaining == initial && !runtime.IsPaused(),
+        "Restart did not recreate session time and pause state.");
+}
+
+void CheckContentAndUserFiles()
+{
+    const StageAsset::ContentSource content([](const auto& path) -> std::unique_ptr<std::istream> {
+        return path == "play.json" ? std::make_unique<std::istringstream>("{\"fixedSeconds\":0.02}") : nullptr;
+    });
+    Require(content.ReadJson("play.json").at("fixedSeconds") == 0.02, "Bundled JSON was not read through the shared parser.");
+    bool mentionedAsset = false;
+    try {
+        (void)content.LoadGeometry("models/absent.jgm", "mesh-7");
+    } catch (const std::exception& error) {
+        const std::string_view message(error.what());
+        mentionedAsset = message.find("models") != std::string_view::npos && message.find("mesh-7") != std::string_view::npos;
+    }
+    Require(mentionedAsset, "Missing geometry must report the path and asset ID.");
+
+    const auto directory = std::filesystem::temp_directory_path() /
+        ("jellygame-runtime-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const UserFiles files(directory);
+    Require(files.ReadVolumes() == Volumes{0.5f, 0.5f}, "First-run volume defaults changed.");
+    Require(files.WriteVolumes({0.1f, 0.8f}) && files.WriteVolumes({0.2f, 0.7f}), "User volume settings could not be saved twice.");
+    Require(UserFiles(directory).ReadVolumes() == Volumes{0.2f, 0.7f}, "Volume changes did not survive a restart.");
+    std::filesystem::remove(directory / "volume.v1");
+    std::filesystem::remove(directory);
+}
 }
 
 int main()
 {
     try {
+        CheckTouchControls();
         CheckCoordinates();
         CheckClock();
+        CheckPlatformFrame();
+        CheckSharedSession();
+        CheckContentAndUserFiles();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

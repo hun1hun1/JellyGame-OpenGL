@@ -1,4 +1,5 @@
 #include "StageThreeRules.h"
+#include "GameRandom.h"
 
 #include <algorithm>
 #include <cmath>
@@ -133,8 +134,12 @@ FluidFlow::FluidFlow(double interval, float flowForce, float buoyancy, float wav
 
 void FluidFlow::ChangeDirection(std::mt19937& random)
 {
+#ifdef JELLYGAME_PORTABLE_MAP_RANDOM
+    const glm::vec2 value{GameRandom::Range(random, -1, 1), GameRandom::Range(random, -1, 1)};
+#else
     std::uniform_real_distribution<float> coordinate(-1, 1);
     const glm::vec2 value(coordinate(random), coordinate(random));
+#endif
     if (glm::dot(value, value) > 1e-10f) {
         direction = glm::normalize(value);
     }

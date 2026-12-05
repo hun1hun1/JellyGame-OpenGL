@@ -1,5 +1,4 @@
 #include <glad/glad.h>
-#include <GLFW/glfw3.h>
 
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -7,11 +6,15 @@
 
 #include <cstdio>
 #include <cwchar>
+#include <exception>
 
+#include "GlfwPlayPlatform.h"
 #include "StageOneSample.h"
 #include "StageTwoRender.h"
 
 namespace {
+int RunPrototype();
+
 GLuint CompileShader(GLenum type, const char* source)
 {
     const GLuint shader = glCreateShader(type);
@@ -156,40 +159,23 @@ int wmain(int argc, wchar_t** argv)
         return RunStageOneSample(argv[2], capturePath, tracePath);
     }
 
-    glfwSetErrorCallback([](int code, const char* message) {
-        std::fprintf(stderr, "GLFW error %d: %s\n", code, message);
-    });
-
-    if (!glfwInit()) {
+    try {
+        return RunPrototype();
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "%s\n", error.what());
         return 1;
     }
+}
 
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-
-    GLFWwindow* window = glfwCreateWindow(1280, 720, "JellyGame OpenGL", nullptr, nullptr);
-    if (!window) {
-        glfwTerminate();
-        return 1;
-    }
-
-    glfwMakeContextCurrent(window);
-    if (!gladLoadGLLoader(reinterpret_cast<GLADloadproc>(glfwGetProcAddress))) {
-        std::fprintf(stderr, "Failed to load OpenGL functions.\n");
-        glfwDestroyWindow(window);
-        glfwTerminate();
-        return 1;
-    }
-
-    glfwSwapInterval(1);
+namespace {
+int RunPrototype()
+{
+    GlfwPlayPlatform platform("JellyGame OpenGL", true, false);
     glEnable(GL_DEPTH_TEST);
     glClearColor(0.10f, 0.16f, 0.23f, 1.0f);
 
     const GLuint program = CreateSceneProgram();
     if (program == 0) {
-        glfwDestroyWindow(window);
-        glfwTerminate();
         return 1;
     }
 
@@ -245,8 +231,7 @@ int wmain(int argc, wchar_t** argv)
     glm::vec3 playerPosition(0.0f, playerRestY, 0.0f);
     float verticalSpeed = 0.0f;
     bool grounded = true;
-    bool jumpWasDown = false;
-    double previousTime = glfwGetTime();
+    platform.ResetFrameTime();
 
     const glm::vec3 worldUp(0.0f, 1.0f, 0.0f);
     const glm::vec3 cameraOffset(4.0f, 3.0f, 6.0f);
@@ -269,40 +254,18 @@ int wmain(int argc, wchar_t** argv)
     bool jellyAbsorbed = false;
     int score = 0;
 
-    while (!glfwWindowShouldClose(window)) {
-        int width = 0;
-        int height = 0;
-        glfwGetFramebufferSize(window, &width, &height);
+    while (!platform.ShouldClose()) {
+        const auto framebufferSize = platform.FramebufferSize();
+        const auto width = framebufferSize.x;
+        const auto height = framebufferSize.y;
         if (width == 0 || height == 0) {
-            glfwWaitEvents();
+            platform.WaitEvents();
             continue;
         }
 
-        const double currentTime = glfwGetTime();
-        const float deltaTime = glm::clamp(
-            static_cast<float>(currentTime - previousTime), 0.0f, 0.05f);
-        previousTime = currentTime;
-
-        glm::vec3 moveDirection(0.0f);
-        if (glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS ||
-            glfwGetKey(window, GLFW_KEY_UP) == GLFW_PRESS) {
-            moveDirection += cameraForward;
-        }
-
-        if (glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS ||
-            glfwGetKey(window, GLFW_KEY_DOWN) == GLFW_PRESS) {
-            moveDirection -= cameraForward;
-        }
-
-        if (glfwGetKey(window, GLFW_KEY_D) == GLFW_PRESS ||
-            glfwGetKey(window, GLFW_KEY_RIGHT) == GLFW_PRESS) {
-            moveDirection += cameraRight;
-        }
-
-        if (glfwGetKey(window, GLFW_KEY_A) == GLFW_PRESS ||
-            glfwGetKey(window, GLFW_KEY_LEFT) == GLFW_PRESS) {
-            moveDirection -= cameraRight;
-        }
+        const float deltaTime = glm::clamp(static_cast<float>(platform.FrameSeconds()), 0.0f, 0.05f);
+        const auto input = platform.ReadInput().game;
+        const auto moveDirection = cameraForward * input.axes.y + cameraRight * input.axes.x;
 
         if (glm::dot(moveDirection, moveDirection) > 0.0f) {
             playerPosition += glm::normalize(moveDirection) * moveSpeed * deltaTime;
@@ -310,12 +273,10 @@ int wmain(int argc, wchar_t** argv)
             playerPosition.z = glm::clamp(playerPosition.z, -floorLimit, floorLimit);
         }
 
-        const bool jumpDown = glfwGetKey(window, GLFW_KEY_SPACE) == GLFW_PRESS;
-        if (grounded && jumpDown && !jumpWasDown) {
+        if (grounded && input.jump) {
             verticalSpeed = jumpSpeed;
             grounded = false;
         }
-        jumpWasDown = jumpDown;
 
         if (!grounded) {
             verticalSpeed -= gravity * deltaTime;
@@ -373,8 +334,8 @@ int wmain(int argc, wchar_t** argv)
                 reinterpret_cast<const void*>(byteOffset));
         }
 
-        glfwSwapBuffers(window);
-        glfwPollEvents();
+        platform.Present();
+        platform.PollEvents();
     }
 
     glUseProgram(0);
@@ -383,7 +344,6 @@ int wmain(int argc, wchar_t** argv)
     glDeleteBuffers(1, &ebo);
     glDeleteProgram(program);
 
-    glfwDestroyWindow(window);
-    glfwTerminate();
     return 0;
+}
 }

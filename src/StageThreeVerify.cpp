@@ -116,7 +116,7 @@ void VerifyMap(const std::filesystem::path& root, const Json& source, EventSink 
         Require(error <= 0.002f && glm::dot(hit->normal, World(sample.at("normal"))) >= 0.999f,
             "A map floor collision disagrees with Unity.");
     }
-    std::cout << "Verified " << surfaces.size() << " Unity/PhysX floor samples, maximum error " << largestDifference << " m\n";
+    std::cout << "Verified " << surfaces.size() << " Unity floor samples, maximum runtime error " << largestDifference << " m\n";
     constexpr double step = 1.0 / 60.0;
     const auto tick = [&](int frames) {
         for (int frame = 0; frame < frames; ++frame) {

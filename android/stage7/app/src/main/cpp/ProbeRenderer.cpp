@@ -1,0 +1,1467 @@
+#include "ProbeRenderer.h"
+
+#include "ProbeAssets.h"
+#include "StageFourMotion.h"
+#include "StageTwoGame.h"
+#include "UnitySpace.h"
+
+#include <glm/ext/matrix_clip_space.hpp>
+#include <glm/gtc/packing.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstring>
+#include <limits>
+#include <map>
+#include <optional>
+#include <stdexcept>
+#include <tuple>
+#include <unordered_map>
+#include <utility>
+
+namespace {
+using namespace StageAsset;
+
+constexpr auto textureFormat = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+constexpr auto sceneFormat = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+constexpr auto depthFormat = SDL_GPU_TEXTUREFORMAT_D16_UNORM;
+constexpr glm::vec4 fullRect(0, 0, 1, 1);
+constexpr float referenceAspect = 1280.0f / 720.0f;
+
+void Require(bool condition, const char* operation)
+{
+    if (!condition) {
+        throw std::runtime_error(std::string(operation) + ": " + SDL_GetError());
+    }
+}
+
+glm::vec3 Linear(glm::vec3 value)
+{
+    const auto low = value / 12.92f;
+    const auto high = glm::pow((value + 0.055f) / 1.055f, glm::vec3(2.4f));
+    return glm::mix(low, high, glm::greaterThan(value, glm::vec3(0.04045f)));
+}
+
+glm::vec4 LinearColor(glm::vec4 value)
+{
+    return {Linear(glm::vec3(value)), value.a};
+}
+
+glm::vec4 XYZW(const Json& value)
+{
+    return {Vec3(value), value.at("w").get<float>()};
+}
+
+glm::mat4 Project(bool orthographic, float size, float aspect, float nearPlane, float farPlane, float fov)
+{
+    return orthographic ? glm::orthoRH_ZO(-size * aspect, size * aspect, -size, size, nearPlane, farPlane) :
+        glm::perspectiveRH_ZO(glm::radians(fov), aspect, nearPlane, farPlane);
+}
+
+SDL_FColor ClearColor(glm::vec4 color)
+{
+    return {color.r, color.g, color.b, color.a};
+}
+
+SDL_GPUSamplerAddressMode AddressMode(const std::string& value)
+{
+    if (value == "Repeat") {
+        return SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
+    }
+    if (value == "Mirror" || value == "MirrorOnce") {
+        return SDL_GPU_SAMPLERADDRESSMODE_MIRRORED_REPEAT;
+    }
+    return SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
+}
+
+SDL_GPUShader* MakeShader(SDL_GPUDevice* device, const char* path, SDL_GPUShaderStage stage, Uint32 samplers,
+    Uint32 uniforms)
+{
+    const auto bytes = LoadProbeFile(path);
+    SDL_GPUShaderCreateInfo info{};
+    info.code_size = bytes.size();
+    info.code = bytes.data();
+    info.entrypoint = "main";
+    info.format = SDL_GPU_SHADERFORMAT_SPIRV;
+    info.stage = stage;
+    info.num_samplers = samplers;
+    info.num_uniform_buffers = uniforms;
+    auto* shader = SDL_CreateGPUShader(device, &info);
+    Require(shader != nullptr, path);
+    return shader;
+}
+
+SDL_GPUGraphicsPipeline* MakePipeline(SDL_GPUDevice* device, SDL_GPUShader* vertex, SDL_GPUShader* fragment,
+    SDL_GPUTextureFormat colorFormat, bool mesh, bool depth, bool depthWrite, bool blend,
+    SDL_GPUCullMode cull = SDL_GPU_CULLMODE_NONE, SDL_GPUFrontFace front = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE)
+{
+    const SDL_GPUVertexBufferDescription buffer{0, sizeof(Vertex), SDL_GPU_VERTEXINPUTRATE_VERTEX, 0};
+    const SDL_GPUVertexAttribute attributes[]{
+        {0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, offsetof(Vertex, position)},
+        {1, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, offsetof(Vertex, uv)},
+        {2, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, offsetof(Vertex, normal)},
+        {3, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, offsetof(Vertex, tangent)}
+    };
+    SDL_GPUColorTargetDescription target{};
+    target.format = colorFormat;
+    auto& blending = target.blend_state;
+    blending.enable_blend = blend;
+    blending.src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
+    blending.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+    blending.color_blend_op = SDL_GPU_BLENDOP_ADD;
+    blending.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+    blending.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+    blending.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
+    SDL_GPUGraphicsPipelineCreateInfo info{};
+    info.vertex_shader = vertex;
+    info.fragment_shader = fragment;
+    if (mesh) {
+        info.vertex_input_state = {&buffer, 1, attributes, 4};
+    }
+    info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+    info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+    info.rasterizer_state.cull_mode = cull;
+    info.rasterizer_state.front_face = front;
+    info.rasterizer_state.enable_depth_clip = true;
+    info.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_LESS_OR_EQUAL;
+    info.depth_stencil_state.enable_depth_test = mesh && depth;
+    info.depth_stencil_state.enable_depth_write = depthWrite;
+    info.target_info.color_target_descriptions = colorFormat != SDL_GPU_TEXTUREFORMAT_INVALID ? &target : nullptr;
+    info.target_info.num_color_targets = colorFormat != SDL_GPU_TEXTUREFORMAT_INVALID ? 1 : 0;
+    info.target_info.has_depth_stencil_target = depth;
+    info.target_info.depth_stencil_format = depth ? depthFormat : SDL_GPU_TEXTUREFORMAT_INVALID;
+    auto* pipeline = SDL_CreateGPUGraphicsPipeline(device, &info);
+    Require(pipeline != nullptr, "Create graphics pipeline");
+    return pipeline;
+}
+
+SDL_GPUTexture* MakeTexture(SDL_GPUDevice* device, SDL_GPUTextureFormat format, SDL_GPUTextureUsageFlags usage,
+    Uint32 width, Uint32 height, bool cube = false)
+{
+    SDL_GPUTextureCreateInfo info{};
+    info.type = cube ? SDL_GPU_TEXTURETYPE_CUBE : SDL_GPU_TEXTURETYPE_2D;
+    info.format = format;
+    info.usage = usage;
+    info.width = width;
+    info.height = height;
+    info.layer_count_or_depth = cube ? 6 : 1;
+    info.num_levels = 1;
+    info.sample_count = SDL_GPU_SAMPLECOUNT_1;
+    auto* texture = SDL_CreateGPUTexture(device, &info);
+    Require(texture != nullptr, "Create GPU texture");
+    return texture;
+}
+
+class UploadBatch {
+public:
+    explicit UploadBatch(SDL_GPUDevice* device) : device(device) {}
+    ~UploadBatch()
+    {
+        if (commands) {
+            SDL_CancelGPUCommandBuffer(commands);
+        }
+        for (auto* buffer : transfers) {
+            SDL_ReleaseGPUTransferBuffer(device, buffer);
+        }
+    }
+
+    void Buffer(SDL_GPUBuffer* buffer, const void* bytes, Uint32 size, bool cycle = false)
+    {
+        const SDL_GPUTransferBufferLocation data{Transfer(bytes, size), 0};
+        const SDL_GPUBufferRegion region{buffer, 0, size};
+        auto* pass = SDL_BeginGPUCopyPass(commands);
+        SDL_UploadToGPUBuffer(pass, &data, &region, cycle);
+        SDL_EndGPUCopyPass(pass);
+    }
+
+    void Texture(SDL_GPUTexture* texture, const void* bytes, Uint32 rowBytes, Uint32 width, Uint32 height,
+        Uint32 layers = 1)
+    {
+        const Uint32 layerBytes = rowBytes * height;
+        auto* staging = Transfer(bytes, layerBytes * layers);
+        auto* pass = SDL_BeginGPUCopyPass(commands);
+        for (Uint32 layer = 0; layer < layers; ++layer) {
+            const SDL_GPUTextureTransferInfo data{staging, layer * layerBytes, width, height};
+            const SDL_GPUTextureRegion region{texture, 0, layer, 0, 0, 0, width, height, 1};
+            SDL_UploadToGPUTexture(pass, &data, &region, false);
+        }
+        SDL_EndGPUCopyPass(pass);
+    }
+
+    void Submit()
+    {
+        if (auto* buffer = std::exchange(commands, nullptr)) {
+            Require(SDL_SubmitGPUCommandBuffer(buffer), "Submit renderer uploads");
+        }
+    }
+
+private:
+    SDL_GPUTransferBuffer* Transfer(const void* bytes, Uint32 size)
+    {
+        if (!commands) {
+            commands = SDL_AcquireGPUCommandBuffer(device);
+            Require(commands != nullptr, "Acquire upload commands");
+        }
+        const SDL_GPUTransferBufferCreateInfo info{SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, size, 0};
+        auto* transfer = SDL_CreateGPUTransferBuffer(device, &info);
+        Require(transfer != nullptr, "Create upload transfer buffer");
+        transfers.push_back(transfer);
+        auto* mapped = SDL_MapGPUTransferBuffer(device, transfer, false);
+        Require(mapped != nullptr, "Map upload transfer buffer");
+        std::memcpy(mapped, bytes, size);
+        SDL_UnmapGPUTransferBuffer(device, transfer);
+        return transfer;
+    }
+
+    SDL_GPUDevice* device;
+    SDL_GPUCommandBuffer* commands = nullptr;
+    std::vector<SDL_GPUTransferBuffer*> transfers;
+};
+
+struct Mesh {
+    SDL_GPUBuffer* vertices = nullptr;
+    SDL_GPUBuffer* indices = nullptr;
+    std::vector<Submesh> submeshes;
+    glm::vec3 minimum{}, maximum{};
+};
+
+struct MaterialData {
+    glm::vec4 base{1}, second{1}, fresnel{1}, reflectionColor{1}, emission{0};
+    glm::vec4 uv{1, 1, 0, 0};
+    glm::vec4 shader{0, -1, 0, 1};
+    glm::vec4 reflection{1, 0, 0, 1};
+    glm::vec4 brightness{0};
+    glm::vec4 surface{0, 0.5f, 0, 1};
+};
+
+struct Material {
+    MaterialData data;
+    SDL_GPUTexture* albedo = nullptr;
+    SDL_GPUTexture* normal = nullptr;
+    SDL_GPUSampler* sampler = nullptr;
+    int queue = 2000;
+    int cull = 2;
+    bool depthWrite = true;
+};
+
+struct Draw {
+    Mesh* mesh = nullptr;
+    std::vector<const Material*> materials;
+    glm::mat4 model{1};
+    std::string id, bodyId;
+    const Json* motion = nullptr;
+    glm::vec3 start{};
+    int layer = 0;
+    bool cast = false, receive = false, scale = false;
+};
+
+struct Instance {
+    const Draw* draw;
+    const Mesh* mesh;
+    glm::mat4 model;
+    bool player = false;
+};
+
+struct Camera {
+    glm::mat4 view, projection;
+    glm::vec3 position, forward;
+    glm::vec4 clear;
+    int mask;
+    float fov;
+    bool orthographic, sky;
+};
+
+struct CameraData {
+    glm::mat4 lightProjection{1}, skyRotation{1};
+    glm::vec4 position{}, forward{}, lightDirection{}, lightColor{}, ambientSky{}, ambientGround{}, skyMultiplier{1};
+    std::array<glm::vec4, 7> ambientProbe{};
+};
+
+struct OutputPipelines {
+    SDL_GPUGraphicsPipeline* composite = nullptr;
+    SDL_GPUGraphicsPipeline* sprite = nullptr;
+};
+
+struct Target {
+    SDL_GPUTexture* color = nullptr;
+    SDL_GPUTexture* depth = nullptr;
+    Uint32 width = 0, height = 0;
+};
+
+bool Visible(const Mesh& mesh, const glm::mat4& projection, float padding = 0)
+{
+    const glm::vec3 lower = mesh.minimum - padding;
+    const glm::vec3 upper = mesh.maximum + padding;
+    unsigned outside = 63;
+    for (int corner = 0; corner < 8; ++corner) {
+        const auto clip = projection * glm::vec4(corner & 1 ? upper.x : lower.x,
+            corner & 2 ? upper.y : lower.y, corner & 4 ? upper.z : lower.z, 1);
+        const unsigned mask = static_cast<unsigned>(clip.x < -clip.w) |
+            (static_cast<unsigned>(clip.x > clip.w) << 1) |
+            (static_cast<unsigned>(clip.y < -clip.w) << 2) |
+            (static_cast<unsigned>(clip.y > clip.w) << 3) |
+            (static_cast<unsigned>(clip.z < 0) << 4) |
+            (static_cast<unsigned>(clip.z > clip.w) << 5);
+        outside &= mask;
+    }
+    return outside == 0;
+}
+
+using StageTwo::MoveMode;
+
+class PlayerVisual {
+public:
+    PlayerVisual(const ContentSource& content, const Json& player, const Json& visual)
+        : content(content), visual(visual), rest(content.LoadGeometry(std::filesystem::u8path(player.at("meshFile").get<std::string>()), "player")),
+          cloth(rest, visual.at("cloth").at("distances").get<std::vector<float>>(),
+              visual.at("cloth").at("damping"), visual.at("cloth").at("stretching"), visual.at("cloth").at("bending"),
+              visual.at("cloth").at("rebuildFrames"))
+    {
+    }
+
+    const std::vector<Vertex>& Update(MoveMode next, float delta, const glm::mat4& model, glm::vec3 gravity,
+        bool scaling, bool paused)
+    {
+        if (paused && !vertices.empty()) {
+            return vertices;
+        }
+        const bool jumpTriggered = next == MoveMode::Jump && motorMode != MoveMode::Jump;
+        motorMode = next;
+        if (!jumpTriggered) {
+            if (mode == MoveMode::Jump && time + delta < ExitTime(mode)) {
+                next = MoveMode::Jump;
+            } else if (next == MoveMode::Jump) {
+                next = MoveMode::Idle;
+            }
+            if (mode == MoveMode::Move && next == MoveMode::Idle && !AtWalkExit(delta)) {
+                next = MoveMode::Move;
+            }
+        }
+        if (next != mode) {
+            // Cross-fade the previous sampled pose when the controller changes clips.
+            blendFrom = pose;
+            transition = visual.contains("playerTransitions") ?
+                visual.at("playerTransitions").at(static_cast<std::size_t>(mode)).at("blendSeconds").get<float>() : 0.25f;
+            mode = next;
+            time = 0;
+        } else {
+            time += delta;
+        }
+        const bool startingRebuild = wasScaling && !scaling;
+        if (startingRebuild) {
+            time = 0;
+            blendFrom.clear();
+        }
+        wasScaling = scaling;
+        const bool rebinding = startingRebuild || cloth.RebuildFrames() > 1;
+        const auto& animation = visual.at(rebinding || mode == MoveMode::Idle ? "idle" :
+            mode == MoveMode::Move ? "walk" : "jump");
+        const bool loop = visual.contains("playerTransitions") ?
+            visual.at("playerTransitions").at(static_cast<std::size_t>(mode)).at("looping").get<bool>() : mode != MoveMode::Jump;
+        pose = Sample(animation, rebinding ? 0 : time, loop);
+        if (!rebinding && time < transition && blendFrom.size() == pose.size()) {
+            const float mix = time / transition;
+            for (std::size_t index = 0; index < pose.size(); ++index) {
+                Interpolate(pose[index], blendFrom[index], pose[index], mix);
+            }
+        }
+        vertices = cloth.Update(pose, delta, glm::inverse(glm::mat3(model)) * gravity, scaling, false);
+        return vertices;
+    }
+
+    void Reset()
+    {
+        cloth.Reset();
+        pose.clear();
+        blendFrom.clear();
+        vertices.clear();
+        mode = motorMode = MoveMode::Idle;
+        wasScaling = false;
+        time = 0;
+        transition = 0;
+        failed = false;
+    }
+
+    void DisableCloth()
+    {
+        if (!failed) {
+            cloth.Update(pose, 0, glm::vec3(0), false, true);
+            failed = true;
+        }
+    }
+
+private:
+    float ExitTime(MoveMode selected) const
+    {
+        return visual.contains("playerTransitions") ?
+            visual.at("playerTransitions").at(static_cast<std::size_t>(selected)).at("exitSeconds").get<float>() : 0.0f;
+    }
+
+    bool AtWalkExit(float delta) const
+    {
+        const float exit = ExitTime(MoveMode::Move);
+        if (exit <= 0) {
+            return true;
+        }
+        const float duration = visual.at("walk").at("seconds");
+        return std::floor((time - exit) / duration) != std::floor((time + delta - exit) / duration);
+    }
+
+    static void Interpolate(Vertex& result, const Vertex& from, const Vertex& to, float mix)
+    {
+        result.position = glm::mix(from.position, to.position, mix);
+        const auto normal = glm::mix(from.normal, to.normal, mix);
+        if (glm::dot(normal, normal) > 1e-9f) {
+            result.normal = glm::normalize(normal);
+        }
+        const glm::vec3 tangent = glm::mix(glm::vec3(from.tangent), glm::vec3(to.tangent), mix);
+        if (glm::dot(tangent, tangent) > 1e-9f) {
+            result.tangent = glm::vec4(glm::normalize(tangent), to.tangent.w);
+        }
+    }
+
+    const Geometry& Pose(const Json& frame, const std::string& id)
+    {
+        const std::string file = frame;
+        const auto found = frames.find(file);
+        if (found != frames.end()) {
+            return found->second;
+        }
+        return frames.emplace(file, content.LoadGeometry(std::filesystem::u8path(file), id)).first->second;
+    }
+
+    std::vector<Vertex> Sample(const Json& animation, float seconds, bool loop)
+    {
+        const auto& sequence = animation.at("frames");
+        const float duration = animation.at("seconds"), samples = animation.at("frequency");
+        const float frame = (loop ? std::fmod(seconds, duration) : std::clamp(seconds, 0.0f, duration)) * samples;
+        const auto firstIndex = std::min(sequence.size() - 1, static_cast<std::size_t>(frame));
+        const auto secondIndex = std::min(sequence.size() - 1, firstIndex + 1);
+        const auto& first = Pose(sequence.at(firstIndex), animation.at("clipId"));
+        const auto& second = Pose(sequence.at(secondIndex), animation.at("clipId"));
+        if (first.vertices.size() != rest.vertices.size() || second.vertices.size() != rest.vertices.size()) {
+            throw std::runtime_error("Stage 4 player poses have inconsistent topology.");
+        }
+        auto result = first.vertices;
+        if (secondIndex != firstIndex) {
+            for (std::size_t index = 0; index < result.size(); ++index) {
+                Interpolate(result[index], first.vertices[index], second.vertices[index], frame - firstIndex);
+            }
+        }
+        return result;
+    }
+
+    ContentSource content;
+    const Json& visual;
+    Geometry rest;
+    StageFour::Cloth cloth;
+    std::map<std::string, Geometry> frames;
+    std::vector<Vertex> pose, blendFrom, vertices;
+    MoveMode mode = MoveMode::Idle, motorMode = MoveMode::Idle;
+    float time = 0, transition = 0;
+    bool wasScaling = false, failed = false;
+};
+
+}
+
+class ProbeRenderer::State {
+public:
+    ~State()
+    {
+        if (!device) {
+            return;
+        }
+        SDL_WaitForGPUIdle(device);
+        for (auto* pipeline : pipelines) {
+            SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+        }
+        for (const auto& [key, sampler] : samplers) {
+            SDL_ReleaseGPUSampler(device, sampler);
+        }
+        for (auto* buffer : buffers) {
+            SDL_ReleaseGPUBuffer(device, buffer);
+        }
+        for (const auto& [key, texture] : textures) {
+            SDL_ReleaseGPUTexture(device, texture);
+        }
+        for (auto* texture : {white, cube, shadow, captureTexture}) {
+            if (texture) {
+                SDL_ReleaseGPUTexture(device, texture);
+            }
+        }
+        ReleaseTarget(mainTarget);
+        ReleaseTarget(mapTarget);
+        ReleasePresentationSurface();
+        SDL_DestroyGPUDevice(device);
+    }
+
+    void Initialize(SDL_Window* targetWindow, const ContentSource& exportedContent, const Json& play)
+    {
+        scene = &play;
+        visual = &play.at("visual");
+        map = &visual->at("minimap");
+        content = exportedContent;
+        device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, false, "vulkan");
+        Require(device != nullptr, "Vulkan device");
+        window = targetWindow;
+        ClaimPresentationSurface();
+        outputFormat = SDL_GetGPUSwapchainTextureFormat(device, window);
+        output = CreateOutput(outputFormat);
+
+        const auto properties = SDL_GetGPUDeviceProperties(device);
+        SDL_Log("STAGE10 graphics driver=%s device=%s", SDL_GetGPUDeviceDriver(device),
+            SDL_GetStringProperty(properties, SDL_PROP_GPU_DEVICE_NAME_STRING, "unknown"));
+
+        const auto release = [this](SDL_GPUShader* shader) { SDL_ReleaseGPUShader(device, shader); };
+        const std::unique_ptr<SDL_GPUShader, decltype(release)> vertex(
+            MakeShader(device, "shaders/mesh.vert.spv", SDL_GPU_SHADERSTAGE_VERTEX, 0, 1), release);
+        const std::unique_ptr<SDL_GPUShader, decltype(release)> fragment(
+            MakeShader(device, "shaders/texture.frag.spv", SDL_GPU_SHADERSTAGE_FRAGMENT, 4, 2), release);
+        const std::unique_ptr<SDL_GPUShader, decltype(release)> shadowFragment(
+            MakeShader(device, "shaders/shadow.frag.spv", SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1), release);
+        const std::unique_ptr<SDL_GPUShader, decltype(release)> screenVertex(
+            MakeShader(device, "shaders/screen.vert.spv", SDL_GPU_SHADERSTAGE_VERTEX, 0, 1), release);
+        const std::unique_ptr<SDL_GPUShader, decltype(release)> skyFragment(
+            MakeShader(device, "shaders/sky.frag.spv", SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1), release);
+        for (int style = 0; style < 4; ++style) {
+            for (int cull = 0; cull < 3; ++cull) {
+                for (int mirrored = 0; mirrored < 2; ++mirrored) {
+                    const auto front = mirrored ? SDL_GPU_FRONTFACE_CLOCKWISE : SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE;
+                    const auto cullMode = cull == 0 ? SDL_GPU_CULLMODE_NONE :
+                        cull == 1 ? SDL_GPU_CULLMODE_FRONT : SDL_GPU_CULLMODE_BACK;
+                    worldPipelines[style][cull][mirrored] = TrackPipeline(MakePipeline(device, vertex.get(),
+                        fragment.get(), sceneFormat, true, true, (style & 1) != 0, (style & 2) != 0, cullMode, front));
+                }
+            }
+        }
+        shadowPipeline = TrackPipeline(MakePipeline(device, vertex.get(), shadowFragment.get(),
+            SDL_GPU_TEXTUREFORMAT_INVALID, true, true, true, false));
+        skyPipeline = TrackPipeline(MakePipeline(device, screenVertex.get(), skyFragment.get(), sceneFormat,
+            false, true, false, false));
+        clampSampler = Sampler("", "", "");
+        shadowSampler = Sampler("Point", "", "");
+        const Uint32 shadowSize = std::clamp(visual->value("shadowResolution", 1024), 256, 2048);
+        shadow = MakeTexture(device, depthFormat, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET |
+            SDL_GPU_TEXTUREUSAGE_SAMPLER, shadowSize, shadowSize);
+        ResizeTarget(mapTarget, map->at("width"), map->at("height"));
+
+        UploadBatch upload(device);
+        white = MakeTexture(device, textureFormat, SDL_GPU_TEXTUREUSAGE_SAMPLER, 1, 1);
+        constexpr std::array<Uint8, 4> whitePixel{255, 255, 255, 255};
+        upload.Texture(white, whitePixel.data(), 4, 1, 1);
+        LoadSky(upload);
+
+        const auto catalog = content->ReadJson("map-assets.json");
+        for (const auto& asset : catalog.at("assets")) {
+            assets.emplace(asset.at("id"), asset);
+        }
+        const auto& playerSource = play.at("player");
+        player = LoadDraw(playerSource, upload);
+        auto rest = content->LoadGeometry(std::filesystem::u8path(playerSource.at("meshFile").get<std::string>()), "player");
+        playerMesh = MakeMesh(rest, upload);
+        playerVisual.emplace(*content, playerSource, *visual);
+        childModel = glm::inverse(UnitySpace::MakeTransform(UnitySpace::ConvertVector(Vec3(play.at("spawn"))),
+            UnitySpace::ConvertRotation(Rotation(play.at("playerRotation"))),
+            glm::vec3(play.at("playerScale").get<float>()))) * player.model;
+        gravity = UnitySpace::ConvertVector(Vec3(play.at("gravity")));
+        terrain.reserve(play.at("world").size());
+        for (const auto& entry : play.at("world")) {
+            auto item = LoadDraw(entry.at("draw"), upload);
+            item.scale = entry.value("scale", false);
+            item.bodyId = entry.value("bodyId", "");
+            terrain.push_back(std::move(item));
+        }
+        for (const auto& entry : play.at("jellies")) {
+            jellies.push_back(LoadJelly(entry, upload));
+        }
+        for (const auto& entry : play.at("map").at("templates")) {
+            spawned.push_back(LoadJelly(entry, upload));
+        }
+        for (const auto& entry : play.at("map").at("pudding")) {
+            pudding.emplace(entry.at("rendererId"), &entry.at("motion"));
+        }
+        for (const auto& entry : map->at("arrowIds")) {
+            arrowIds.push_back(entry.get<std::string>());
+        }
+        for (const auto& icon : map->at("icons")) {
+            LoadIcon(icon, upload);
+        }
+        maskTexture = Texture(map->value("maskTexture", ""), false, upload);
+        upload.Submit();
+        SDL_Log("STAGE10 renderer loaded renderers=%zu meshes=%zu materials=%zu textures=%zu jellies=%zu templates=%zu",
+            terrain.size(), meshes.size() + 1, materials.size(), textures.size(), jellies.size(), spawned.size());
+    }
+
+    glm::mat4 ViewProjection(const StageTwo::Game& game) const
+    {
+        const auto camera = MainCamera(game);
+        return camera.projection * camera.view;
+    }
+
+    void ReleasePresentationSurface()
+    {
+        if (windowClaimed) {
+            SDL_ReleaseWindowFromGPUDevice(device, window);
+            windowClaimed = false;
+        }
+    }
+
+    bool Render(const StageTwo::Game& game, const std::vector<StageTen::Sprite>& sprites,
+        const CanvasViewport& canvas, glm::vec2 logicalSize, bool showWorld, bool showMinimap, float frameSeconds)
+    {
+        if (logicalSize.x <= 0 || logicalSize.y <= 0) {
+            return false;
+        }
+        if (!windowClaimed) {
+            ClaimPresentationSurface();
+            Require(SDL_GetGPUSwapchainTextureFormat(device, window) == outputFormat, "Restored swapchain format");
+            SDL_Log("STAGE10 presentation surface restored");
+        }
+        UploadBatch upload(device);
+        std::vector<Instance> instances;
+        if (showWorld) {
+            instances = MakeInstances(game, frameSeconds, upload);
+        }
+        std::vector<SDL_GPUTexture*> spriteTextures;
+        spriteTextures.reserve(sprites.size());
+        for (const auto& sprite : sprites) {
+            spriteTextures.push_back(Texture(sprite.file, false, upload));
+        }
+        upload.Submit();
+
+        auto* commands = SDL_AcquireGPUCommandBuffer(device);
+        Require(commands != nullptr, "Acquire render commands");
+        SDL_GPUTexture* swapchain = nullptr;
+        Uint32 width = 0, height = 0;
+        if (!SDL_WaitAndAcquireGPUSwapchainTexture(commands, window, &swapchain, &width, &height)) {
+            SDL_CancelGPUCommandBuffer(commands);
+            Require(false, "Acquire swapchain image");
+        }
+        if (!swapchain) {
+            Require(SDL_SubmitGPUCommandBuffer(commands), "Submit empty frame");
+            return false;
+        }
+
+        const auto pixelScale = glm::vec2(width, height) / logicalSize;
+        const auto origin = canvas.origin * pixelScale;
+        const auto size = glm::max(canvas.size * pixelScale, glm::vec2(1));
+        const SDL_GPUViewport viewport{origin.x, origin.y, size.x, size.y, 0, 1};
+        if (showWorld) {
+            ResizeTarget(mainTarget, std::max<Uint32>(1, std::lround(size.x)), std::max<Uint32>(1, std::lround(size.y)));
+            const auto mainCamera = MainCamera(game);
+            const auto& status = game.GetSession().GetState();
+            const auto playerColor = glm::vec3(status.renderedColor) / 255.0f;
+            const auto lightMatrix = DrawShadow(commands, mainCamera, game, instances);
+            DrawWorld(commands, mainTarget, mainCamera, lightMatrix, instances, playerColor);
+            if (showMinimap) {
+                DrawWorld(commands, mapTarget, MapCamera(), lightMatrix, instances, playerColor);
+            }
+        }
+
+        const bool capturing = !capturePath.empty();
+        if (capturing && (!captureTexture || captureDimensions != glm::uvec2(width, height))) {
+            if (captureTexture) {
+                SDL_ReleaseGPUTexture(device, std::exchange(captureTexture, nullptr));
+            }
+            captureTexture = MakeTexture(device, outputFormat,
+                SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER, width, height);
+            captureDimensions = {width, height};
+        }
+        SDL_GPUColorTargetInfo color{};
+        color.texture = capturing ? captureTexture : swapchain;
+        color.clear_color = {0, 0, 0, 1};
+        color.load_op = SDL_GPU_LOADOP_CLEAR;
+        color.store_op = SDL_GPU_STOREOP_STORE;
+        auto* pass = SDL_BeginGPURenderPass(commands, &color, 1, nullptr);
+        SDL_SetGPUViewport(pass, &viewport);
+        if (showWorld) {
+            DrawComposite(commands, pass, size, showMinimap);
+        }
+        DrawSprites(commands, pass, sprites, spriteTextures);
+        SDL_EndGPURenderPass(pass);
+
+        if (capturing) {
+            SDL_GPUBlitInfo blit{};
+            blit.source = {captureTexture, 0, 0, 0, 0, width, height};
+            blit.destination = {swapchain, 0, 0, 0, 0, width, height};
+            blit.load_op = SDL_GPU_LOADOP_DONT_CARE;
+            blit.filter = SDL_GPU_FILTER_NEAREST;
+            SDL_BlitGPUTexture(commands, &blit);
+            SaveCapture(commands, width, height);
+        } else {
+            Require(SDL_SubmitGPUCommandBuffer(commands), "Present game frame");
+        }
+        return true;
+    }
+
+    std::filesystem::path capturePath;
+
+private:
+    SDL_GPUGraphicsPipeline* TrackPipeline(SDL_GPUGraphicsPipeline* pipeline)
+    {
+        pipelines.push_back(pipeline);
+        return pipeline;
+    }
+
+    OutputPipelines CreateOutput(SDL_GPUTextureFormat format)
+    {
+        const auto release = [this](SDL_GPUShader* shader) { SDL_ReleaseGPUShader(device, shader); };
+        const std::unique_ptr<SDL_GPUShader, decltype(release)> vertex(
+            MakeShader(device, "shaders/screen.vert.spv", SDL_GPU_SHADERSTAGE_VERTEX, 0, 1), release);
+        const std::unique_ptr<SDL_GPUShader, decltype(release)> composite(
+            MakeShader(device, "shaders/composite.frag.spv", SDL_GPU_SHADERSTAGE_FRAGMENT, 3, 1), release);
+        const std::unique_ptr<SDL_GPUShader, decltype(release)> sprite(
+            MakeShader(device, "shaders/sprite.frag.spv", SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1), release);
+        return {
+            TrackPipeline(MakePipeline(device, vertex.get(), composite.get(), format, false, false, false, false)),
+            TrackPipeline(MakePipeline(device, vertex.get(), sprite.get(), format, false, false, false, true))
+        };
+    }
+
+    SDL_GPUBuffer* MakeBuffer(SDL_GPUBufferUsageFlags usage, Uint32 size)
+    {
+        const SDL_GPUBufferCreateInfo info{usage, size, 0};
+        auto* buffer = SDL_CreateGPUBuffer(device, &info);
+        Require(buffer != nullptr, "Create mesh buffer");
+        buffers.push_back(buffer);
+        return buffer;
+    }
+
+    Mesh MakeMesh(const Geometry& geometry, UploadBatch& upload)
+    {
+        Mesh mesh;
+        if (geometry.vertices.empty() || geometry.indices.empty()) {
+            throw std::runtime_error("Empty exported render geometry");
+        }
+        mesh.minimum = mesh.maximum = geometry.vertices.front().position;
+        for (const auto& vertex : geometry.vertices) {
+            mesh.minimum = glm::min(mesh.minimum, vertex.position);
+            mesh.maximum = glm::max(mesh.maximum, vertex.position);
+        }
+        mesh.submeshes = geometry.submeshes;
+        const auto vertexBytes = static_cast<Uint32>(geometry.vertices.size() * sizeof(Vertex));
+        const auto indexBytes = static_cast<Uint32>(geometry.indices.size() * sizeof(unsigned int));
+        mesh.vertices = MakeBuffer(SDL_GPU_BUFFERUSAGE_VERTEX, vertexBytes);
+        mesh.indices = MakeBuffer(SDL_GPU_BUFFERUSAGE_INDEX, indexBytes);
+        upload.Buffer(mesh.vertices, geometry.vertices.data(), vertexBytes);
+        upload.Buffer(mesh.indices, geometry.indices.data(), indexBytes);
+        return mesh;
+    }
+
+    Mesh& GetMesh(const std::string& file, const std::string& id, UploadBatch& upload)
+    {
+        const auto found = meshes.find(file);
+        if (found != meshes.end()) {
+            return found->second;
+        }
+        return meshes.emplace(file, MakeMesh(content->LoadGeometry(std::filesystem::u8path(file), id), upload)).first->second;
+    }
+
+    SDL_GPUSampler* Sampler(const std::string& filter, const std::string& wrapU, const std::string& wrapV)
+    {
+        const auto key = std::make_tuple(filter == "Point", AddressMode(wrapU), AddressMode(wrapV));
+        auto& sampler = samplers[key];
+        if (!sampler) {
+            SDL_GPUSamplerCreateInfo info{};
+            info.min_filter = info.mag_filter = std::get<0>(key) ? SDL_GPU_FILTER_NEAREST : SDL_GPU_FILTER_LINEAR;
+            info.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
+            info.address_mode_u = std::get<1>(key);
+            info.address_mode_v = std::get<2>(key);
+            info.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
+            sampler = SDL_CreateGPUSampler(device, &info);
+            Require(sampler != nullptr, "Create sampler");
+        }
+        return sampler;
+    }
+
+    SDL_GPUTexture* Texture(const std::string& file, bool srgb, UploadBatch& upload)
+    {
+        if (file.empty()) {
+            return white;
+        }
+        const auto key = std::make_pair(file, srgb);
+        auto& texture = textures[key];
+        if (texture) {
+            return texture;
+        }
+        const SurfacePtr png(SDL_LoadPNG(file.c_str()), SDL_DestroySurface);
+        Require(png != nullptr, file.c_str());
+        const SurfacePtr surface(SDL_ConvertSurface(png.get(), SDL_PIXELFORMAT_RGBA32), SDL_DestroySurface);
+        Require(surface != nullptr, "Convert exported PNG to RGBA");
+        const auto width = static_cast<Uint32>(surface->w);
+        const auto height = static_cast<Uint32>(surface->h);
+        const Uint32 rowBytes = width * 4;
+        std::vector<Uint8> packed(rowBytes * height);
+        const auto* pixels = static_cast<const Uint8*>(surface->pixels);
+        for (Uint32 row = 0; row < height; ++row) {
+            std::memcpy(packed.data() + row * rowBytes, pixels + row * surface->pitch, rowBytes);
+        }
+        texture = MakeTexture(device, srgb ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB : textureFormat,
+            SDL_GPU_TEXTUREUSAGE_SAMPLER, width, height);
+        upload.Texture(texture, packed.data(), rowBytes, width, height);
+        return texture;
+    }
+
+    SDL_GPUTexture* NormalTexture(const std::string& id, UploadBatch& upload)
+    {
+        const auto asset = assets.find(id);
+        if (asset == assets.end() || asset->second.value("type", "") != "Texture2D") {
+            return nullptr;
+        }
+        auto path = asset->second.value("originalFile", "");
+        if (!path.empty() && std::filesystem::u8path(path).extension() == ".png") {
+            return Texture(path, false, upload);
+        }
+        return nullptr;
+    }
+
+    const Material& GetMaterial(const Json& item, UploadBatch& upload)
+    {
+        const std::string id = item.at("id");
+        const auto cached = materials.find(id);
+        if (cached != materials.end()) {
+            return cached->second;
+        }
+        Material material;
+        auto& result = material.data;
+        result.base = LinearColor(Color(item.at("color")));
+        result.uv = {Vec2(item.at("scale")), Vec2(item.at("offset"))};
+        material.albedo = Texture(item.value("textureFile", ""), item.value("srgb", false), upload);
+        material.sampler = Sampler(item.value("filter", ""), item.value("wrapU", ""), item.value("wrapV", ""));
+        const auto asset = assets.find(id);
+        if (asset == assets.end() || asset->second.value("dataFile", "").empty()) {
+            return materials.emplace(id, material).first->second;
+        }
+
+        const auto descriptor = content->ReadJson(std::filesystem::u8path(asset->second.at("dataFile").get<std::string>()));
+        const auto shader = assets.find(descriptor.value("shaderId", ""));
+        const auto name = shader == assets.end() ? std::string() : shader->second.value("name", "");
+        std::unordered_map<std::string, const Json*> properties;
+        for (const auto& property : descriptor.at("properties")) {
+            properties.emplace(property.at("name"), &property);
+        }
+        const auto value = [&](const char* key, glm::vec4 fallback) {
+            const auto found = properties.find(key);
+            return found == properties.end() ? fallback : XYZW(found->second->at("value"));
+        };
+        const auto number = [&](const char* key, float fallback) { return value(key, glm::vec4(fallback)).x; };
+        const auto color = [&](const char* key, glm::vec4 fallback) { return LinearColor(value(key, fallback)); };
+        const auto hasName = [&](const char* key) { return name.find(key) != std::string::npos; };
+        const bool heart = hasName("Unlit_Heartbear");
+        const bool enemy = hasName("Unlit_EnemyBear");
+        const bool liquid = hasName("ChocolateShaderGraph");
+        const bool water = hasName("WaterShaderGraph");
+        const bool litJelly = hasName("BearJellyShader");
+        const bool unlit = hasName("Unlit") || hasName("TextMeshPro");
+        material.queue = descriptor.value("renderQueue", 2000);
+        material.cull = std::clamp(static_cast<int>(number("_Cull", number("_CullMode", 2))), 0, 2);
+        const bool transparent = material.queue >= 2501 || number("_Surface", 0) > 0 || water;
+        material.depthWrite = number("_ZWrite", transparent ? 0.0f : 1.0f) > 0;
+        const auto& keywords = descriptor.at("keywords");
+        const bool alphaClip = number("_AlphaClip", 0) > 0 ||
+            std::find(keywords.begin(), keywords.end(), "_ALPHATEST_ON") != keywords.end();
+        result.base = color(heart ? "_BaseColor_01" : "_BaseColor", value("_Color", glm::vec4(1)));
+        result.second = color("_BaseColor_02", glm::vec4(1));
+        result.fresnel = color(enemy ? "_Fresnel_Color" : "_FresnelColor", glm::vec4(1));
+        result.reflectionColor = color(enemy ? "_Color" : "_ReflectColor", glm::vec4(1));
+        result.emission = color(litJelly ? "_Emission" : "_EmissionColor", glm::vec4(0));
+        result.shader = {heart ? 1.f : enemy ? 2.f : liquid ? 3.f : water ? 4.f : unlit ? 5.f : litJelly ? 6.f : 0.f,
+            alphaClip ? number("_Cutoff", 0.5f) : -1.0f, transparent ? 1.f : 0.f,
+            number(enemy ? "_Fresnel" : "_FresnelPower", 1)};
+        result.reflection = {number("_Scale", 1), number("_ReflectionSmoothness", 0), number("_ReflectIntensity", 0),
+            number("_Normal_Strength", number("_BumpScale", 1))};
+        result.brightness = {number("_TextureBrightness", 0), number("_ColorBrightness", 0),
+            number("_Noise_Scale", 1) * number("_Tiling", 1), number("_Speed", number("_WaveSpeed", 1))};
+        result.surface = {number("_Metallic", number("_Metalic", 0)), number("_Smoothness", 0.5f), 0,
+            number("_ReceiveShadows", 1)};
+        const auto normal = properties.find(properties.count("_NormalMap") ? "_NormalMap" : "_BumpMap");
+        if (normal != properties.end()) {
+            material.normal = NormalTexture(normal->second->value("textureId", ""), upload);
+            result.surface.z = material.normal ? 1.f : 0.f;
+        }
+        if (water) {
+            result.base = color("_ShallowWaterColor", {0.2f, 0.6f, 0.9f, 0.5f});
+            result.second = color("_DeepWaterColor", {0.1f, 0.3f, 0.7f, 0.8f});
+        }
+        return materials.emplace(id, material).first->second;
+    }
+
+    Draw LoadDraw(const Json& item, UploadBatch& upload)
+    {
+        Draw draw;
+        draw.id = item.at("id");
+        draw.layer = item.value("layer", 0);
+        draw.cast = item.value("castShadows", true);
+        draw.receive = item.value("receiveShadows", true);
+        draw.mesh = &GetMesh(item.at("meshFile"), item.at("meshId"), upload);
+        draw.model = ModelMatrix(item.at("localToWorld"));
+        for (const auto& material : item.at("materials")) {
+            draw.materials.push_back(&GetMaterial(material, upload));
+        }
+        return draw;
+    }
+
+    Draw LoadJelly(const Json& item, UploadBatch& upload)
+    {
+        auto draw = LoadDraw(item.at("draw"), upload);
+        draw.start = UnitySpace::ConvertVector(Vec3(item.at("position")));
+        const auto& agent = item.at("agent");
+        if (agent.is_object() && agent.contains("motion") && agent.at("motion").is_object()) {
+            draw.motion = &agent.at("motion");
+        }
+        return draw;
+    }
+
+    void LoadIcon(const Json& item, UploadBatch& upload)
+    {
+        Geometry geometry;
+        const auto& vertices = item.at("vertices");
+        for (std::size_t index = 0; index < vertices.size(); ++index) {
+            geometry.vertices.push_back({glm::vec3(Vec2(vertices.at(index)), 0), Vec2(item.at("uv").at(index)),
+                {0, 0, -1}});
+        }
+        geometry.indices = item.at("triangles").get<std::vector<unsigned int>>();
+        UnitySpace::ConvertTriangles(geometry.indices);
+        geometry.submeshes.push_back({0, static_cast<unsigned int>(geometry.indices.size())});
+        const std::string id = item.at("id");
+        Material material;
+        material.albedo = Texture(item.at("texture"), item.value("srgb", true), upload);
+        material.sampler = clampSampler;
+        material.queue = 3000;
+        material.cull = 0;
+        material.depthWrite = false;
+        material.data.base = LinearColor(Color(item.at("color")));
+        material.data.shader = {5, -1, 1, 1};
+        auto& icon = icons.emplace_back();
+        icon.id = id;
+        icon.layer = item.at("layer");
+        icon.model = ModelMatrix(item.at("localToWorld"));
+        icon.mesh = &meshes.emplace(id, MakeMesh(geometry, upload)).first->second;
+        icon.materials.push_back(&materials.emplace(id, material).first->second);
+    }
+
+    void LoadSky(UploadBatch& upload)
+    {
+        environment.lightDirection = {glm::normalize(UnitySpace::ConvertVector(Vec3(visual->at("lightDirection")))),
+            visual->value("shadowStrength", 1.f)};
+        environment.lightColor = Color(visual->at("lightColor")) * visual->at("lightIntensity").get<float>();
+        environment.ambientSky = Color(visual->at("ambientSky"));
+        environment.ambientGround = Color(visual->at("ambientGround"));
+        const auto& probe = visual->at("ambientProbe");
+        for (std::size_t entry = 0; entry < std::min(probe.size(), environment.ambientProbe.size()); ++entry) {
+            environment.ambientProbe[entry] = XYZW(probe.at(entry));
+        }
+        const auto& settings = visual->at("sky");
+        const Uint32 size = settings.at("size");
+        if (size == 0 || size > 4096) {
+            throw std::runtime_error("Invalid exported sky cubemap size");
+        }
+        const auto path = settings.at("file").get<std::string>();
+        const auto pixels = LoadProbeFile(path.c_str());
+        const auto channelCount = static_cast<std::size_t>(size) * size * 6 * 4;
+        if (pixels.size() != channelCount * sizeof(float)) {
+            throw std::runtime_error("Invalid exported sky cubemap size in bytes");
+        }
+        // Keep HDR but use a format that supports linear filtering on Android GPUs.
+        std::vector<Uint16> half(channelCount);
+        for (std::size_t index = 0; index < channelCount; ++index) {
+            float value;
+            std::memcpy(&value, pixels.data() + index * sizeof(value), sizeof(value));
+            half[index] = glm::packHalf1x16(value);
+        }
+        cube = MakeTexture(device, sceneFormat, SDL_GPU_TEXTUREUSAGE_SAMPLER, size, size, true);
+        upload.Texture(cube, half.data(), size * 4 * sizeof(Uint16), size, size, 6);
+        environment.skyMultiplier = LinearColor(Color(settings.at("tint"))) *
+            (settings.at("exposure").get<float>() / Linear(glm::vec3(0.5f)).r);
+        environment.skyRotation = glm::rotate(glm::mat4(1), glm::radians(settings.at("rotation").get<float>()),
+            glm::vec3(0, 1, 0));
+    }
+
+    Mesh* SampleMesh(const Json& animation, float time, bool loop, UploadBatch& upload)
+    {
+        const auto& frames = animation.at("frames");
+        if (frames.empty()) {
+            return nullptr;
+        }
+        const float duration = animation.value("seconds", 0.0f);
+        const float frequency = animation.value("frequency", animation.value("samplesPerSecond", 0.0f));
+        const float elapsed = loop && duration > 0 ? std::fmod(time, duration) : time;
+        const auto index = std::min(frames.size() - 1, static_cast<std::size_t>(std::max(0.0f, elapsed) * frequency));
+        return &GetMesh(frames.at(index), animation.at("clipId"), upload);
+    }
+
+    Camera MainCamera(const StageTwo::Game& game) const
+    {
+        const auto rotation = UnitySpace::ConvertRotation(game.GetCameraRotation());
+        const auto position = game.GetCameraPosition();
+        const bool orthographic = visual->value("orthographic", true);
+        const float fov = visual->at("perspectiveFov");
+        return {glm::inverse(UnitySpace::MakeTransform(position, rotation, glm::vec3(1))),
+            Project(orthographic, game.GetSession().GetState().cameraSize, referenceAspect,
+                scene->at("cameraNear"), scene->at("cameraFar"), fov),
+            position, rotation * glm::vec3(0, 0, -1), LinearColor(Color(visual->at("clearColor"))),
+            visual->at("cameraMask"), fov, orthographic, visual->value("clearFlags", 0) == 1};
+    }
+
+    Camera MapCamera() const
+    {
+        const auto rotation = UnitySpace::ConvertRotation(Rotation(map->at("rotation")));
+        const bool orthographic = map->at("orthographic");
+        const float fov = map->at("fov");
+        return {glm::inverse(UnitySpace::MakeTransform(mapPosition, rotation, glm::vec3(1))),
+            Project(orthographic, map->at("size"), static_cast<float>(mapTarget.width) / mapTarget.height,
+                map->at("near"), map->at("far"), fov),
+            mapPosition, rotation * glm::vec3(0, 0, -1), LinearColor(Color(map->at("clear"))),
+            map->at("mask"), fov, orthographic, map->value("clearFlags", 0) == 1};
+    }
+
+    glm::mat4 ArrowTransform(glm::vec3 position, glm::quat rotation) const
+    {
+        const auto initial = UnitySpace::ConvertRotation(Rotation(map->at("arrowRotation")));
+        if (map->at("arrowOnlyYaw")) {
+            const auto axis = rotation * glm::vec3(0, 0, -1);
+            const auto oldAxis = initial * glm::vec3(0, 0, -1);
+            const float yaw = std::atan2(-axis.x, -axis.z) - std::atan2(-oldAxis.x, -oldAxis.z);
+            rotation = glm::angleAxis(yaw, glm::vec3(0, 1, 0)) * initial;
+        }
+        return UnitySpace::MakeTransform(position + UnitySpace::ConvertVector(Vec3(map->at("arrowOffset"))),
+            rotation, glm::vec3(1)) * glm::mat4_cast(glm::inverse(initial)) *
+            glm::translate(glm::mat4(1), -UnitySpace::ConvertVector(Vec3(map->at("arrowOrigin"))));
+    }
+
+    std::vector<Instance> MakeInstances(const StageTwo::Game& game, float frameSeconds, UploadBatch& upload)
+    {
+        const auto step = game.GetFixedSteps();
+        if (!worldSeen || step < lastStep) {
+            mapPosition = UnitySpace::ConvertVector(Vec3(map->at("initialPosition")));
+            playerVisual->Reset();
+            sceneTime = 0;
+            worldSeen = true;
+        }
+        lastStep = step;
+        const auto& physics = game.GetPhysics();
+        const auto& status = game.GetSession().GetState();
+        const bool failed = status.outcome == StageTwo::Outcome::Failing || status.outcome == StageTwo::Outcome::Failure;
+        const float delta = game.IsPaused() || status.outcome != StageTwo::Outcome::Playing ? 0 :
+            std::clamp(frameSeconds, 0.0f, 1.0f / 15);
+        const auto position = game.GetPlayer().GetPosition();
+        const auto rotation = game.GetPlayer().GetRotation();
+        sceneTime += delta;
+        const auto destination = position + UnitySpace::ConvertVector(Vec3(map->at("offset")));
+        mapPosition = glm::mix(mapPosition, destination, std::clamp(delta * map->at("smooth").get<float>(), 0.0f, 1.0f));
+        const auto arrow = ArrowTransform(position, rotation);
+        std::vector<Instance> instances;
+        instances.reserve(terrain.size() + physics.GetJellies().size() + icons.size() + 1);
+        for (const auto& draw : terrain) {
+            if (physics.RendererHidden(draw.id)) {
+                continue;
+            }
+            auto model = draw.model;
+            auto* mesh = draw.mesh;
+            if (!draw.bodyId.empty()) {
+                model[3] += glm::vec4(physics.BodyOffset(draw.bodyId), 0);
+            }
+            if (draw.scale) {
+                model[3].y -= status.scaleDepth;
+            }
+            if (const auto elapsed = physics.PuddingTime(draw.id)) {
+                if (const auto motion = pudding.find(draw.id); motion != pudding.end()) {
+                    if (auto* animated = SampleMesh(*motion->second, *elapsed, false, upload)) {
+                        mesh = animated;
+                    }
+                }
+            }
+            model = physics.RotorTransform(draw.id) * model;
+            if (std::find(arrowIds.begin(), arrowIds.end(), draw.id) != arrowIds.end()) {
+                model = arrow * model;
+            }
+            instances.push_back({&draw, mesh, model});
+        }
+        const auto& active = physics.GetJellies();
+        for (std::size_t index = 0; index < active.size(); ++index) {
+            const auto& jelly = active[index];
+            if (jelly.IsConsumed()) {
+                continue;
+            }
+            const auto& draw = jelly.visualTemplate >= 0 ? spawned.at(jelly.visualTemplate) : jellies.at(index);
+            auto* mesh = draw.mesh;
+            if (jelly.walking && draw.motion) {
+                if (auto* animated = SampleMesh(*draw.motion, jelly.walkTime, true, upload)) {
+                    mesh = animated;
+                }
+            }
+            const auto model = UnitySpace::MakeTransform(jelly.position, jelly.rotation, glm::vec3(1)) *
+                glm::translate(glm::mat4(1), -draw.start) * draw.model;
+            instances.push_back({&draw, mesh, model});
+        }
+        for (const auto& icon : icons) {
+            const auto model = std::find(arrowIds.begin(), arrowIds.end(), icon.id) != arrowIds.end() ?
+                arrow * icon.model : icon.model;
+            instances.push_back({&icon, icon.mesh, model});
+        }
+        const auto model = UnitySpace::MakeTransform(position, rotation, glm::vec3(status.modelScale)) * childModel;
+        if (failed) {
+            auto* failureMesh = SampleMesh(scene->at("failure"), status.failAnimationTime, false, upload);
+            playerVisual->DisableCloth();
+            instances.push_back({&player, failureMesh ? failureMesh : player.mesh, model, true});
+        } else {
+            const auto& vertices = playerVisual->Update(game.GetPlayer().GetMode(), delta, model, gravity,
+                game.GetSession().IsScaleBlending(), game.IsPaused());
+            upload.Buffer(playerMesh.vertices, vertices.data(), static_cast<Uint32>(vertices.size() * sizeof(Vertex)), true);
+            instances.push_back({&player, &playerMesh, model, true});
+        }
+        return instances;
+    }
+
+    void ReleaseTarget(Target& target)
+    {
+        if (target.color) {
+            SDL_ReleaseGPUTexture(device, target.color);
+        }
+        if (target.depth) {
+            SDL_ReleaseGPUTexture(device, target.depth);
+        }
+        target = {};
+    }
+
+    void ResizeTarget(Target& target, Uint32 width, Uint32 height)
+    {
+        if (target.width == width && target.height == height) {
+            return;
+        }
+        ReleaseTarget(target);
+        target.color = MakeTexture(device, sceneFormat,
+            SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER, width, height);
+        target.depth = MakeTexture(device, depthFormat, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET, width, height);
+        target.width = width;
+        target.height = height;
+    }
+
+    static void BindMesh(SDL_GPURenderPass* pass, const Mesh& mesh)
+    {
+        const SDL_GPUBufferBinding vertex{mesh.vertices, 0};
+        const SDL_GPUBufferBinding index{mesh.indices, 0};
+        SDL_BindGPUVertexBuffers(pass, 0, &vertex, 1);
+        SDL_BindGPUIndexBuffer(pass, &index, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+    }
+
+    glm::mat4 DrawShadow(SDL_GPUCommandBuffer* commands, const Camera& camera, const StageTwo::Game& game,
+        const std::vector<Instance>& instances)
+    {
+        const auto& status = game.GetSession().GetState();
+        const auto player = game.GetPlayer().GetPosition();
+        const float range = std::max(50.0f, status.cameraSize * 2.4f);
+        const auto direction = glm::vec3(environment.lightDirection);
+        const auto view = glm::lookAtRH(player + direction * 130.0f, player, glm::vec3(0, 1, 0));
+        const auto light = glm::orthoRH_ZO(-range, range, -range, range, 1.0f, 270.0f) * view;
+        SDL_GPUDepthStencilTargetInfo target{};
+        target.texture = shadow;
+        target.clear_depth = 1;
+        target.load_op = SDL_GPU_LOADOP_CLEAR;
+        target.store_op = SDL_GPU_STOREOP_STORE;
+        target.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
+        target.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
+        auto* pass = SDL_BeginGPURenderPass(commands, nullptr, 0, &target);
+        SDL_BindGPUGraphicsPipeline(pass, shadowPipeline);
+        for (const auto& instance : instances) {
+            if (!instance.draw->cast || (camera.mask & (1 << instance.draw->layer)) == 0 ||
+                !Visible(*instance.mesh, light * instance.model, instance.player ? 1.0f : 0.0f)) {
+                continue;
+            }
+            const std::array<glm::mat4, 2> transform{light, instance.model};
+            SDL_PushGPUVertexUniformData(commands, 0, transform.data(), sizeof(transform));
+            BindMesh(pass, *instance.mesh);
+            const auto count = std::min(instance.mesh->submeshes.size(), instance.draw->materials.size());
+            for (std::size_t index = 0; index < count; ++index) {
+                const auto& material = *instance.draw->materials[index];
+                if (material.data.shader.z > 0) {
+                    continue;
+                }
+                const auto& part = instance.mesh->submeshes[index];
+                const SDL_GPUTextureSamplerBinding binding{material.albedo, material.sampler};
+                SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
+                const std::array<glm::vec4, 2> data{material.data.uv,
+                    glm::vec4(material.data.shader.y, material.data.base.a, 0, 0)};
+                SDL_PushGPUFragmentUniformData(commands, 0, data.data(), sizeof(data));
+                SDL_DrawGPUIndexedPrimitives(pass, part.count, 1, part.first, 0, 0);
+            }
+        }
+        SDL_EndGPURenderPass(pass);
+        return light;
+    }
+
+    void DrawWorld(SDL_GPUCommandBuffer* commands, const Target& target, const Camera& camera,
+        glm::mat4 lightMatrix, const std::vector<Instance>& instances, glm::vec3 playerColor)
+    {
+        SDL_GPUColorTargetInfo color{};
+        color.texture = target.color;
+        color.clear_color = ClearColor(camera.clear);
+        color.load_op = SDL_GPU_LOADOP_CLEAR;
+        color.store_op = SDL_GPU_STOREOP_STORE;
+        SDL_GPUDepthStencilTargetInfo depth{};
+        depth.texture = target.depth;
+        depth.clear_depth = 1;
+        depth.load_op = SDL_GPU_LOADOP_CLEAR;
+        depth.store_op = SDL_GPU_STOREOP_DONT_CARE;
+        depth.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
+        depth.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
+        auto* pass = SDL_BeginGPURenderPass(commands, &color, 1, &depth);
+        if (camera.sky) {
+            SDL_BindGPUGraphicsPipeline(pass, skyPipeline);
+            SDL_PushGPUVertexUniformData(commands, 0, &fullRect, sizeof(fullRect));
+            const SDL_GPUTextureSamplerBinding binding{cube, clampSampler};
+            SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
+            const auto vertical = std::tan(glm::radians(camera.fov) * 0.5f);
+            const auto aspect = static_cast<float>(target.width) / target.height;
+            struct SkyData {
+                glm::mat4 view, rotation;
+                glm::vec4 multiplier, projection;
+            };
+            const SkyData skyData{glm::inverse(camera.view), environment.skyRotation, environment.skyMultiplier,
+                {vertical * aspect, vertical, 0, 0}};
+            SDL_PushGPUFragmentUniformData(commands, 0, &skyData, sizeof(skyData));
+            SDL_DrawGPUPrimitives(pass, 6, 1, 0, 0);
+        }
+
+        struct Call {
+            const Instance* instance;
+            const Material* material;
+            const Submesh* part;
+            float distance;
+        };
+        const auto matrix = camera.projection * camera.view;
+        std::vector<Call> calls;
+        for (const auto& instance : instances) {
+            if ((camera.mask & (1 << instance.draw->layer)) == 0 ||
+                !Visible(*instance.mesh, matrix * instance.model, instance.player ? 1.0f : 0.0f)) {
+                continue;
+            }
+            const auto delta = glm::vec3(instance.model *
+                glm::vec4((instance.mesh->maximum + instance.mesh->minimum) * 0.5f, 1)) - camera.position;
+            const float distance = camera.orthographic ? glm::dot(delta, camera.forward) : glm::dot(delta, delta);
+            const auto count = std::min(instance.mesh->submeshes.size(), instance.draw->materials.size());
+            for (std::size_t index = 0; index < count; ++index) {
+                calls.push_back({&instance, instance.draw->materials[index], &instance.mesh->submeshes[index], distance});
+            }
+        }
+        std::stable_sort(calls.begin(), calls.end(), [](const Call& left, const Call& right) {
+            if (left.material->queue != right.material->queue) {
+                return left.material->queue < right.material->queue;
+            }
+            const bool leftBlends = left.material->data.shader.z > 0;
+            const bool rightBlends = right.material->data.shader.z > 0;
+            if (leftBlends != rightBlends) {
+                return !leftBlends;
+            }
+            return leftBlends ? left.distance > right.distance : left.distance < right.distance;
+        });
+        auto cameraData = environment;
+        cameraData.lightProjection = lightMatrix;
+        cameraData.position = {camera.position, camera.orthographic ? 1.0f : 0.0f};
+        cameraData.forward = {camera.forward, 0};
+        SDL_PushGPUFragmentUniformData(commands, 0, &cameraData, sizeof(cameraData));
+        SDL_GPUGraphicsPipeline* currentPipeline = nullptr;
+        for (const auto& call : calls) {
+            const auto& instance = *call.instance;
+            const auto& material = *call.material;
+            const int style = (material.depthWrite ? 1 : 0) | (material.data.shader.z > 0 ? 2 : 0);
+            auto* pipeline = worldPipelines[style][material.cull][UnitySpace::ReversesWinding(instance.model)];
+            if (pipeline != currentPipeline) {
+                SDL_BindGPUGraphicsPipeline(pass, pipeline);
+                currentPipeline = pipeline;
+            }
+            auto data = material.data;
+            if (instance.player) {
+                data.base = glm::vec4(Linear(playerColor), 1);
+                data.second = glm::vec4(Linear(glm::mix(playerColor, glm::vec3(1),
+                    visual->value("playerLightness", 0.6f))), 1);
+            }
+            data.surface.w *= instance.draw->receive ? 1 : 0;
+            data.brightness.w *= sceneTime;
+            const SDL_GPUTextureSamplerBinding bindings[]{
+                {material.albedo, material.sampler}, {material.normal ? material.normal : white, material.sampler},
+                {cube, clampSampler}, {shadow, shadowSampler}
+            };
+            SDL_BindGPUFragmentSamplers(pass, 0, bindings, 4);
+            const std::array<glm::mat4, 2> transform{matrix, instance.model};
+            SDL_PushGPUVertexUniformData(commands, 0, transform.data(), sizeof(transform));
+            SDL_PushGPUFragmentUniformData(commands, 1, &data, sizeof(data));
+            BindMesh(pass, *instance.mesh);
+            SDL_DrawGPUIndexedPrimitives(pass, call.part->count, 1, call.part->first, 0, 0);
+        }
+        SDL_EndGPURenderPass(pass);
+    }
+
+    bool OutputIsSrgb() const
+    {
+        return outputFormat == SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB ||
+            outputFormat == SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM_SRGB;
+    }
+
+    void DrawComposite(SDL_GPUCommandBuffer* commands, SDL_GPURenderPass* pass, glm::vec2 size, bool showMinimap)
+    {
+        const auto ratios = size / Vec2(map->at("canvasSize"));
+        const float dpi = std::exp2(glm::mix(std::log2(ratios.x), std::log2(ratios.y), map->at("match").get<float>()));
+        const auto dimensions = Vec2(map->at("dimensions")) * dpi;
+        const auto center = size * Vec2(map->at("anchor")) + Vec2(map->at("position")) * dpi +
+            dimensions * (glm::vec2(0.5f) - Vec2(map->at("pivot")));
+        const float angle = glm::radians(map->value("uiRotation", 0.0f));
+        const auto& uv = map->at("uvRect");
+        const auto& post = visual->at("post");
+        const std::array<glm::vec4, 9> data{{
+            {size, post.value("tonemapping", "") == "Neutral" ? 1.f : 0.f, OutputIsSrgb() ? 0.f : 1.f},
+            {center, dimensions},
+            {Vec2(map->at("contentCenter")) * dpi, Vec2(map->at("contentDimensions")) * dpi},
+            {Vec2(uv), uv.at("width"), uv.at("height")},
+            XYZW(map->at("maskUv")),
+            {std::cos(angle), std::sin(angle), showMinimap ? 1.f : 0.f, map->at("useMask").get<bool>() ? 1.f : 0.f},
+            {Vec2(post.at("vignetteCenter")), post.value("vignetteIntensity", 0.f) * 3.f,
+                post.value("vignetteSmoothness", 0.f) * 5.f},
+            {glm::vec3(LinearColor(Color(post.at("vignetteColor")))),
+                post.value("vignetteRounded", false) ? size.x / size.y : 1.f},
+            {post.value("bloomThreshold", 0.f), post.value("bloomIntensity", 0.f), post.value("bloomScatter", 0.f), 0}
+        }};
+        SDL_BindGPUGraphicsPipeline(pass, output.composite);
+        SDL_PushGPUVertexUniformData(commands, 0, &fullRect, sizeof(fullRect));
+        SDL_PushGPUFragmentUniformData(commands, 0, data.data(), sizeof(data));
+        const SDL_GPUTextureSamplerBinding bindings[]{{mainTarget.color, clampSampler},
+            {showMinimap ? mapTarget.color : white, clampSampler}, {maskTexture, clampSampler}};
+        SDL_BindGPUFragmentSamplers(pass, 0, bindings, 3);
+        SDL_DrawGPUPrimitives(pass, 6, 1, 0, 0);
+    }
+
+    void DrawSprites(SDL_GPUCommandBuffer* commands, SDL_GPURenderPass* pass,
+        const std::vector<StageTen::Sprite>& sprites, const std::vector<SDL_GPUTexture*>& images)
+    {
+        SDL_BindGPUGraphicsPipeline(pass, output.sprite);
+        for (std::size_t index = 0; index < sprites.size(); ++index) {
+            const auto& sprite = sprites[index];
+            if (sprite.size.x <= 0 || sprite.size.y <= 0 || sprite.tint.a <= 0) {
+                continue;
+            }
+            const glm::vec4 rect{sprite.origin, sprite.size};
+            const std::array<glm::vec4, 2> data{sprite.tint,
+                glm::vec4(static_cast<float>(sprite.primitive), OutputIsSrgb() ? 1.f : 0.f, 0, 0)};
+            const SDL_GPUTextureSamplerBinding binding{images[index], clampSampler};
+            SDL_PushGPUVertexUniformData(commands, 0, &rect, sizeof(rect));
+            SDL_PushGPUFragmentUniformData(commands, 0, data.data(), sizeof(data));
+            SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
+            SDL_DrawGPUPrimitives(pass, 6, 1, 0, 0);
+        }
+    }
+
+    void SaveCapture(SDL_GPUCommandBuffer* commands, Uint32 width, Uint32 height)
+    {
+        constexpr Uint32 bytesPerPixel = 4;
+        const SDL_GPUTransferBufferCreateInfo info{SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, width * height * bytesPerPixel, 0};
+        const auto release = [this](SDL_GPUTransferBuffer* buffer) { SDL_ReleaseGPUTransferBuffer(device, buffer); };
+        const std::unique_ptr<SDL_GPUTransferBuffer, decltype(release)> transfer(
+            SDL_CreateGPUTransferBuffer(device, &info), release);
+        if (!transfer) {
+            SDL_SubmitGPUCommandBuffer(commands);
+            Require(false, "Create capture transfer buffer");
+        }
+        const SDL_GPUTextureRegion source{captureTexture, 0, 0, 0, 0, 0, width, height, 1};
+        const SDL_GPUTextureTransferInfo target{transfer.get(), 0, width, height};
+        auto* copy = SDL_BeginGPUCopyPass(commands);
+        SDL_DownloadFromGPUTexture(copy, &source, &target);
+        SDL_EndGPUCopyPass(copy);
+        const auto releaseFence = [this](SDL_GPUFence* fence) { SDL_ReleaseGPUFence(device, fence); };
+        const std::unique_ptr<SDL_GPUFence, decltype(releaseFence)> fence(
+            SDL_SubmitGPUCommandBufferAndAcquireFence(commands), releaseFence);
+        auto* fenceHandle = fence.get();
+        Require(fenceHandle != nullptr && SDL_WaitForGPUFences(device, true, &fenceHandle, 1), "Wait for capture");
+        auto* pixels = SDL_MapGPUTransferBuffer(device, transfer.get(), false);
+        Require(pixels != nullptr, "Map capture transfer buffer");
+        const bool bgra = outputFormat == SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM ||
+            outputFormat == SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM_SRGB;
+        const auto path = std::exchange(capturePath, {}).u8string();
+        const SurfacePtr surface(SDL_CreateSurfaceFrom(width, height, bgra ? SDL_PIXELFORMAT_BGRA32 : SDL_PIXELFORMAT_RGBA32,
+            pixels, width * bytesPerPixel), SDL_DestroySurface);
+        const bool saved = surface && SDL_SavePNG(surface.get(), path.c_str());
+        SDL_UnmapGPUTransferBuffer(device, transfer.get());
+        Require(saved, "Save renderer capture PNG");
+        SDL_Log("STAGE10 capture %s %ux%u", path.c_str(), width, height);
+    }
+
+    const Json* scene = nullptr;
+    const Json* visual = nullptr;
+    const Json* map = nullptr;
+    std::optional<ContentSource> content;
+    std::unordered_map<std::string, Json> assets;
+    std::unordered_map<std::string, Material> materials;
+    std::unordered_map<std::string, Mesh> meshes;
+    std::unordered_map<std::string, const Json*> pudding;
+    std::vector<Draw> terrain, jellies, spawned, icons;
+    std::vector<std::string> arrowIds;
+    std::map<std::pair<std::string, bool>, SDL_GPUTexture*> textures;
+    std::map<std::tuple<bool, SDL_GPUSamplerAddressMode, SDL_GPUSamplerAddressMode>, SDL_GPUSampler*> samplers;
+    std::vector<SDL_GPUGraphicsPipeline*> pipelines;
+    std::vector<SDL_GPUBuffer*> buffers;
+    void ClaimPresentationSurface()
+    {
+        Require(SDL_ClaimWindowForGPUDevice(device, window), "Vulkan swapchain");
+        windowClaimed = true;
+    }
+
+    SDL_Window* window = nullptr;
+    bool windowClaimed = false;
+    SDL_GPUDevice* device = nullptr;
+    SDL_GPUSampler* clampSampler = nullptr;
+    SDL_GPUSampler* shadowSampler = nullptr;
+    SDL_GPUTexture* white = nullptr;
+    SDL_GPUTexture* cube = nullptr;
+    SDL_GPUTexture* shadow = nullptr;
+    SDL_GPUTexture* maskTexture = nullptr;
+    SDL_GPUTexture* captureTexture = nullptr;
+    glm::uvec2 captureDimensions{};
+    SDL_GPUGraphicsPipeline* skyPipeline = nullptr;
+    SDL_GPUGraphicsPipeline* shadowPipeline = nullptr;
+    SDL_GPUGraphicsPipeline* worldPipelines[4][3][2]{};
+    SDL_GPUTextureFormat outputFormat = SDL_GPU_TEXTUREFORMAT_INVALID;
+    OutputPipelines output;
+    Target mainTarget, mapTarget;
+    CameraData environment;
+    Mesh playerMesh;
+    Draw player;
+    std::optional<PlayerVisual> playerVisual;
+    glm::mat4 childModel{1};
+    glm::vec3 gravity{}, mapPosition{};
+    std::size_t lastStep = 0;
+    bool worldSeen = false;
+    float sceneTime = 0;
+};
+
+ProbeRenderer::ProbeRenderer() = default;
+ProbeRenderer::~ProbeRenderer() = default;
+
+void ProbeRenderer::Initialize(SDL_Window* window, const StageAsset::ContentSource& content,
+    const StageAsset::Json& play, const StageAsset::Json&)
+{
+    auto renderer = std::make_unique<State>();
+    renderer->Initialize(window, content, play);
+    state = std::move(renderer);
+}
+
+void ProbeRenderer::ReleasePresentationSurface()
+{
+    state->ReleasePresentationSurface();
+}
+
+glm::mat4 ProbeRenderer::ViewProjection(const StageTwo::Game& game) const
+{
+    return state->ViewProjection(game);
+}
+
+bool ProbeRenderer::Render(const StageTwo::Game& game, const std::vector<StageTen::Sprite>& sprites,
+    const CanvasViewport& canvas, glm::vec2 logicalSize, bool showWorld, bool showMinimap, float frameSeconds)
+{
+    return state->Render(game, sprites, canvas, logicalSize, showWorld, showMinimap, frameSeconds);
+}
+
+void ProbeRenderer::RequestCapture(std::filesystem::path path)
+{
+    state->capturePath = std::move(path);
+}

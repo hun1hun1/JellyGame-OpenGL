@@ -392,7 +392,7 @@ public sealed partial class StageOneExporter
         }
     }
 
-    private static NavigationRecord CaptureNavigation(Scene scene, IEnumerable<Transform> transforms)
+    private NavigationRecord CaptureNavigation(Scene scene, IEnumerable<Transform> transforms)
     {
         var surfaces = transforms.SelectMany(transform => transform.GetComponents<NavMeshSurface>())
             .Where(surface => surface.isActiveAndEnabled && surface.navMeshData != null).ToArray();
@@ -419,7 +419,15 @@ public sealed partial class StageOneExporter
                 }
                 mesh = NavMesh.CalculateTriangulation();
             }
-            return new NavigationRecord { vertices = mesh.vertices, indices = mesh.indices, areas = mesh.areas };
+            return new NavigationRecord
+            {
+                vertices = mesh.vertices, indices = mesh.indices, areas = mesh.areas,
+                sources = surfaces.Select(surface => new NavigationSourceRecord
+                {
+                    surfaceId = SceneId(surface),
+                    dataId = Reference(surface.navMeshData),
+                }).ToArray(),
+            };
         }
         finally
         {
@@ -497,6 +505,12 @@ public sealed partial class StageOneExporter
     {
         public Vector3[] vertices;
         public int[] indices, areas;
+        public NavigationSourceRecord[] sources = Array.Empty<NavigationSourceRecord>();
+    }
+
+    [Serializable] private sealed class NavigationSourceRecord
+    {
+        public string surfaceId, dataId;
     }
 
     [Serializable] private sealed class EngineRecord

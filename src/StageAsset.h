@@ -5,6 +5,9 @@
 #include <nlohmann/json.hpp>
 
 #include <filesystem>
+#include <functional>
+#include <iosfwd>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -35,4 +38,19 @@ glm::quat Rotation(const Json& value);
 glm::mat4 ModelMatrix(const Json& value);
 Json ReadJson(const std::filesystem::path& path);
 Geometry LoadGeometry(const std::filesystem::path& path, const std::string& id);
+
+class ContentSource {
+public:
+    using Opener = std::function<std::unique_ptr<std::istream>(const std::filesystem::path&)>;
+
+    explicit ContentSource(std::filesystem::path root);
+    explicit ContentSource(Opener open);
+    std::unique_ptr<std::istream> Open(const std::filesystem::path& relativePath) const;
+    Json ReadJson(const std::filesystem::path& relativePath) const;
+    Geometry LoadGeometry(const std::filesystem::path& relativePath, const std::string& id) const;
+
+private:
+    std::filesystem::path root;
+    Opener open;
+};
 }

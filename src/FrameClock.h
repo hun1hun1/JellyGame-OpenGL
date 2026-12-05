@@ -22,6 +22,12 @@ public:
         }
     }
 
+    void Reset()
+    {
+        accumulator = gameSeconds = uiSeconds = 0;
+        frame = fixedStep = 0;
+    }
+
     template<typename Callback>
     void Advance(double realDeltaSeconds, double timeScale, Callback&& callback)
     {

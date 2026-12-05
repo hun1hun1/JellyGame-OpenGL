@@ -1,21 +1,16 @@
 #pragma once
 
+#include "StageFiveFlow.h"
 #include "StageRenderer.h"
-#include "StageTwoRules.h"
 
 namespace StageFive {
-enum class Screen {
-    Title, FirstLoading, Menu, TitleHelp, TitleAudio, TitleExit, Prologue, GameLoading,
-    Game, Settings, GameAudio, Help, Result, GameMenu
-};
-enum class Command { None, Restart, Exit, Title };
-
 class Presentation {
 public:
     Presentation(const std::filesystem::path& root, IWICImagingFactory* images, bool silent,
-        StageTwo::EventSink report);
+        StageTwo::EventSink report, UserFiles userFiles = UserFiles());
     ~Presentation();
-    Command Update(GLFWwindow* window, double seconds, bool blockGameActions);
+    Command Update(const ScreenInput& input, double seconds, bool blockGameActions);
+    void SetSuspended(bool suspended);
     void ShowResult(int stars);
     void HandleEvent(std::string_view event, std::size_t value);
     void SetFootsteps(bool moving, bool milk);

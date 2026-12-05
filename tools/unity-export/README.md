@@ -52,7 +52,7 @@ ctest --test-dir build/vs2022-x64 -C Release --output-on-failure
 python tools/unity-export/verify-play-skinning.py "$map"
 ```
 
-`play.json`은 활성 월드 배치와 충돌체, 레이어, 원본 탐색 삼각형·영역 비용·에이전트 설정, Unity 순찰 경로와 바닥 충돌 표본을 담습니다. `map-assets.json`은 원본 에셋 ID와 변환 파일을 연결합니다. Unity가 추출한 탐색 표면에서 Recast/Detour 메시를 만들며, 원본 베이크에서 이미 적용된 에이전트 반경을 다시 깎지 않습니다.
+`play.json`은 활성 월드 배치와 충돌체, 레이어, 원본 탐색 삼각형·영역 비용·에이전트 설정, Unity 순찰 경로와 바닥 충돌 표본을 담습니다. `map.navigation.sources`는 씬의 `NavMeshSurface` ID와 베이크된 `NavMeshData`의 GUID·로컬 파일 ID를 기록합니다. `map-assets.json`은 해당 ID를 원본 파일·해시 및 변환 파일에 연결합니다. Unity가 추출한 탐색 표면에서 Recast/Detour 메시를 만들며, 원본 베이크에서 이미 적용된 에이전트 반경을 다시 깎지 않습니다.
 
 소환 간격은 `machineAudio.length / machineSpeed`와 `spawnCoolTime`으로 계산합니다. 푸딩과 젤리의 움직임은 원본 애니메이션에서 뽑은 포즈를 사용합니다. Unity 씬의 전체 계층과 비활성 인스턴스는 1단계 `Game.scene.json`에 있습니다.
 
