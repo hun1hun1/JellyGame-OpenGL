@@ -27,11 +27,20 @@ set(sharedSource "${CMAKE_CURRENT_LIST_DIR}/../../../../../../src")
 include("${sharedSource}/RuntimeTarget.cmake")
 include("${sharedSource}/JoltTarget.cmake")
 include("${sharedSource}/WorldTarget.cmake")
+set(MINIAUDIO_INCLUDE_DIR "${STAGE7_DEPENDENCIES}")
+include("${sharedSource}/PresentationTarget.cmake")
 
-add_library(main SHARED Main.cpp MobilePresentation.cpp ProbeAssets.cpp ProbeRenderer.cpp
-    "${sharedSource}/StageFourMotion.cpp" "${sharedSource}/StageFiveFlow.cpp"
-    "${sharedSource}/StageFiveAudio.cpp" "${sharedSource}/StageNineReplay.cpp")
+add_library(main SHARED AndroidGameClient.cpp AndroidProfiler.cpp TouchGameUi.cpp AndroidContentSource.cpp SdlGpuWorldRenderer.cpp
+    "${sharedSource}/WorldReplay.cpp")
 target_compile_features(main PRIVATE cxx_std_17)
+option(JELLYGAME_PROFILE_BUILD "Enable detailed Android performance measurements" OFF)
+target_compile_definitions(main PRIVATE
+    JELLYGAME_DEBUG_PROFILER=$<OR:$<CONFIG:Debug>,$<BOOL:${JELLYGAME_PROFILE_BUILD}>>
+    JELLYGAME_PROFILE_DETAILS=$<BOOL:${JELLYGAME_PROFILE_BUILD}>)
+if(JELLYGAME_PROFILE_BUILD)
+    target_compile_definitions(JellyGameWorld PRIVATE JELLYGAME_PROFILE_DETAILS=1)
+    target_link_libraries(main PRIVATE android)
+endif()
 target_include_directories(main SYSTEM PRIVATE "${STAGE7_DEPENDENCIES}")
-target_link_libraries(main PRIVATE JellyGameWorld SDL3::SDL3 log)
+target_link_libraries(main PRIVATE JellyGameWorld JellyGamePresentation SDL3::SDL3 log)
 

@@ -1,10 +1,18 @@
 add_library(JellyGameWorld STATIC
-    "${CMAKE_CURRENT_LIST_DIR}/StageTwoJoltPhysics.cpp"
-    "${CMAKE_CURRENT_LIST_DIR}/StageTwoGame.cpp"
-    "${CMAKE_CURRENT_LIST_DIR}/StageThreeRules.cpp"
-    "${CMAKE_CURRENT_LIST_DIR}/StageThreeNavigation.cpp"
-    "${CMAKE_CURRENT_LIST_DIR}/StageThreeAgent.cpp")
-target_link_libraries(JellyGameWorld PUBLIC JellyGameRuntime PRIVATE Jolt::Jolt
+    "${CMAKE_CURRENT_LIST_DIR}/GameClientSession.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/GameSimulation.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/WorldDefinition.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/MapEnvironmentRules.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/NavMesh.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/JellyAgent.cpp")
+target_link_libraries(JellyGameWorld PUBLIC JellyGameRuntime PRIVATE
     RecastNavigation::Recast RecastNavigation::Detour)
-target_compile_definitions(JellyGameWorld PRIVATE JELLYGAME_PORTABLE_MAP_RANDOM)
+if(TARGET Jolt::Jolt)
+    target_sources(JellyGameWorld PRIVATE "${CMAKE_CURRENT_LIST_DIR}/JoltWorld.cpp")
+    target_link_libraries(JellyGameWorld PRIVATE Jolt::Jolt)
+    target_compile_definitions(JellyGameWorld PRIVATE JELLYGAME_PORTABLE_MAP_RANDOM)
+else()
+    target_sources(JellyGameWorld PRIVATE "${CMAKE_CURRENT_LIST_DIR}/PhysXWorld.cpp")
+    target_link_libraries(JellyGameWorld PRIVATE unofficial::omniverse-physx-sdk::sdk)
+endif()
 set_target_properties(JellyGameWorld PROPERTIES POSITION_INDEPENDENT_CODE ON)

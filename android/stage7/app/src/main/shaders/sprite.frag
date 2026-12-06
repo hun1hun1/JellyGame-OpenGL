@@ -5,6 +5,7 @@ layout(location = 0) out vec4 color;
 layout(std140, set = 3, binding = 0) uniform Sprite {
     vec4 tint;
     vec4 params;
+    vec4 artworkRect;
 };
 
 vec3 linearize(vec3 value)
@@ -25,6 +26,7 @@ void main()
         float x = abs(uv.x - 0.5);
         alpha = float((uv.y < 0.5 && x < 0.14) || (uv.y >= 0.5 && x <= (1.0 - uv.y) * 0.95));
     }
-    vec4 source = texture(image, vec2(uv.x, 1.0 - uv.y)) * tint;
+    vec2 artworkUv = (uv - artworkRect.xy) / artworkRect.zw;
+    vec4 source = texture(image, vec2(artworkUv.x, 1.0 - artworkUv.y)) * tint;
     color = vec4(params.y > 0 ? linearize(source.rgb) : source.rgb, source.a * alpha);
 }

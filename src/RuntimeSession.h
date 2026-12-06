@@ -1,8 +1,8 @@
 #pragma once
 
 #include "FrameClock.h"
-#include "StageAsset.h"
-#include "StageTwoRules.h"
+#include "ContentSource.h"
+#include "MatchRules.h"
 
 namespace StageTwo {
 struct Input {

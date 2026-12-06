@@ -45,6 +45,20 @@ android {
         prefab true
     }
 
+    buildTypes {
+        profiling {
+            initWith release
+            applicationIdSuffix '.profile'
+            debuggable true
+            signingConfig signingConfigs.debug
+            externalNativeBuild {
+                cmake {
+                    arguments '-DCMAKE_BUILD_TYPE=RelWithDebInfo', '-DJELLYGAME_PROFILE_BUILD=ON'
+                }
+            }
+        }
+    }
+
     externalNativeBuild {
         cmake {
             path file('src/main/cpp/CMakeLists.txt')

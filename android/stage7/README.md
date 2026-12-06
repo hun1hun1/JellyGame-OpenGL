@@ -37,6 +37,26 @@ adb -s $device shell run-as com.jellygame.stage7 cat files/stage9-replay.csv
 
 `F6`은 원본 오디오 클립과 믹서를 검사하고, `F9`은 현재 프레임을 `files/stage10-capture.png`에 저장합니다. 검증 앱을 실행하기 전에 앱 전용 `files/mute-test-audio`를 만들면 앱 오디오만 음소거되고 첫 게임의 목표 시드가 Windows 기준 캡처와 맞춰집니다. 이 상태에서 `F7`은 시간 초과, `F8`은 저울 체크포인트를 사용해 결과 화면을 시험합니다.
 
+## 그래픽 옵션
+
+메인 메뉴의 옵션 또는 게임 중 설정에서 **그래픽**을 열 수 있습니다. 품질 상·중·하는 메인 3D 렌더링 해상도의 100%·80%·60%를 선택합니다. HUD와 글자는 화면 해상도로 그립니다. 최대 프레임은 60 FPS와 120 FPS 중에서 선택하며, 120 Hz 모드를 지원하는 화면에서 120 FPS를 선택할 수 있습니다. 기본값은 중·60 FPS이며 선택은 앱 재실행 후에도 유지됩니다.
+
+## Android 디버그 프로파일러
+
+디버그 APK에서 화면 하단 중앙의 **PERF**를 누르면 최근 게임 프레임 최대 240개의 FPS, 평균·P95·최대 프레임 시간, 33.3ms 초과 프레임 수, 게임 갱신·렌더링의 CPU 경과 시간, 스왑체인 이미지 대기, 프레임당 고정 갱신 횟수를 표시합니다. 스왑체인 이미지 대기는 CPU 스레드에서 측정합니다. 로딩 시간은 타이틀·플레이 화면의 첫 프레임 제출까지입니다.
+
+앱을 실행하면 내부 저장소의 CSV에 로딩 단계별 시간을 기록합니다. **PERF**가 표시된 상태에서 플레이하면 프레임별 샘플이 추가됩니다. CSV는 앱을 새로 실행할 때 초기화됩니다.
+
+```powershell
+adb -s $device exec-out run-as com.jellygame.stage7 cat files/frame-profile.csv > frame-profile.csv
+```
+
+### 세부 성능 계측
+
+Gradle의 `:app:assembleProfiling` 타깃은 배포 빌드와 같은 네이티브 최적화 설정(`RelWithDebInfo`)으로 계측 APK를 만듭니다. 패키지 ID는 `com.jellygame.stage7.profile`입니다. **PERF**를 열면 기존 프레임 CSV와 함께 `files/profile-details.csv`에 물리·렌더링 구간의 호출 횟수와 CPU 경과 시간을 저장합니다. 로딩 초기화는 앱 시작부터 기록됩니다. 세부 CSV의 `frame` 값이 0이면 로딩 계측이며, 그 외에는 프레임 CSV의 번호와 일치합니다. 상위 구간과 그 안의 세부 구간 시간이 겹칠 수 있습니다.
+
+계측 APK에서 `F10`은 3D 내부 렌더링 배율 80%와 60%를 전환합니다. 세부 CSV의 `play_80`, `play_60`이 각 배율의 프레임입니다. Perfetto 시스템 트레이스에서 앱 패키지의 ATrace를 활성화하면 세부 구간을 CPU 타임라인에서 확인할 수 있습니다.
+
 ## 물리 비교 씬
 
 같은 `physics` 타깃을 Windows와 Android에서 빌드합니다. `STAGE7_DEPENDENCIES`는 `JoltPhysics-5.7.0` 디렉터리가 들어 있는 폴더입니다. Windows의 MSVC·Ninja에서 응답 파일의 한글 경로 인코딩 문제가 발생하면 `physics` 소스와 Jolt 의존성을 영문 임시 경로 아래에 둡니다. Windows는 MSVC 개발자 셸에서 CMake Release를 사용하고, Android는 아래 인수로 NDK에서 각 ABI를 빌드합니다.

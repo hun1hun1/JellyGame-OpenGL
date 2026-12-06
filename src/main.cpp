@@ -9,8 +9,8 @@
 #include <exception>
 
 #include "GlfwPlayPlatform.h"
-#include "StageOneSample.h"
-#include "StageTwoRender.h"
+#include "UnitySamplePreview.h"
+#include "WindowsGameClient.h"
 
 namespace {
 int RunPrototype();
