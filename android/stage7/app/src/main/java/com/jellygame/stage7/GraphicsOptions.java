@@ -126,10 +126,18 @@ final class GraphicsOptions {
     }
 
     void setInsets(int left, int top, int right, int bottom) {
-        openButton.setLayoutParams(buttonPosition(right, bottom));
+        FrameLayout.LayoutParams current = (FrameLayout.LayoutParams) openButton.getLayoutParams();
+        FrameLayout.LayoutParams position = buttonPosition(right, bottom);
+        // Insets can be published during layout, so unchanged margins must not request another pass.
+        if (current.height != position.height || current.rightMargin != position.rightMargin ||
+                current.bottomMargin != position.bottomMargin) {
+            openButton.setLayoutParams(position);
+        }
         int side = Math.max(left, right);
         int vertical = Math.max(top, bottom);
-        overlay.setPadding(side, vertical, side, vertical);
+        if (overlay.getPaddingLeft() != side || overlay.getPaddingTop() != vertical) {
+            overlay.setPadding(side, vertical, side, vertical);
+        }
         layoutPanel();
     }
 

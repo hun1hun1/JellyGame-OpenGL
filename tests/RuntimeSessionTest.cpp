@@ -66,6 +66,12 @@ void CheckTouchControls()
         "A jump that starts and ends between frames must survive without releasing movement.");
     controls.Release(10);
     Require(controls.Axes() == glm::vec2(0), "Releasing the stick must clear the axis.");
+    Require(controls.Press(10, StageTen::moveCenter) && controls.Press(20, StageTen::jumpCenter),
+        "The controls must accept new fingers after both are released.");
+    controls.Move(10, StageTen::moveCenter + StageTen::moveRadius);
+    controls.Release(20, true);
+    Require(!controls.TakeJump() && !controls.JumpHeld() && controls.Axes() == axes,
+        "Cancelling the jump must discard its pending input without releasing movement.");
     Require(controls.Press(30, StageTen::jumpCenter), "Jump button could not be pressed after release.");
     controls.Reset();
     Require(!controls.TakeJump() && !controls.JumpHeld() && controls.Axes() == glm::vec2(0),
@@ -161,6 +167,11 @@ void CheckPlatformFrame()
         "Drawing and hit testing use different transforms.");
 
     const auto wide = StageTen::ScreenLayout::Make({2340, 1080}, {{0, 144}, {2277, 936}});
+    Require(StageTen::ScreenLayout::IsTouchOnSurface({0.01f, 0.5f}) &&
+        StageTen::ScreenLayout::IsTouchOnSurface({1.0f, 0.0f}) &&
+        !StageTen::ScreenLayout::IsTouchOnSurface({-0.01f, 0.5f}) &&
+        !StageTen::ScreenLayout::IsTouchOnSurface({0.5f, 1.01f}),
+        "Only motion outside the SDL surface should cancel a captured finger.");
     Require(wide.WorldRenderSize({2340, 1080}) == glm::uvec2(1872, 864),
         "World resolution should use 80 percent of the full output, including the area outside the HUD.");
     Require(std::abs(wide.WorldAspect() - 2340.0f / 1080) < 0.0001f,

@@ -1,11 +1,33 @@
 # Unity 에셋 내보내기
 
+현재 Editor 스크립트와 검증 도구별 입력·출력 및 호출 관계는 상세 분석에 있습니다. [내보내기 도구 파일별 분석](../../docs/컴파일_소스_상세_분석.md#unity-editor-내보내기-도구와-초기-씬-표본)
+
+## 공통 준비
+
+저장소 루트에서 `build/unity-export/project`에 준비한 Unity 편집기용 복사본을 사용합니다. 기존 복사본을 재사용할 때는 `Assets/Editor/`에 남은 이전 버전의 스크립트와 해당 `.meta`를 표에 맞춰 함께 이름을 바꿉니다. 새 이름의 파일을 이미 복사했다면, 중복된 이전 스크립트와 그 `.meta`를 `Assets` 밖으로 옮긴 뒤 진행합니다.
+
+| 이전 파일명 | 현재 파일명 |
+| --- | --- |
+| `StageOneAssets.cs` | `AssetCatalogExporter.cs` |
+| `StageTwoExporter.cs` | `GameplaySceneExporter.cs` |
+| `StageOneExporter.cs` | `JellyContentExporter.cs` |
+| `StageFiveExporter.cs` | `PresentationExporter.cs` |
+| `StageOneSample.cs` | `SampleSceneExporter.cs` |
+| `StageThreeExporter.cs` | `WorldMapExporter.cs` |
+| `StageFourExporter.cs` | `WorldVisualExporter.cs` |
+
+편집기를 열기 전에 현재 스크립트를 복사합니다. `GameSampleExporter.cs`와 `StageOneExporter` 클래스의 배치 진입점 이름은 그대로 사용합니다.
+
+```powershell
+$editorScripts = New-Item -ItemType Directory -Path 'build/unity-export/project/Assets/Editor' -Force
+Copy-Item 'tools/unity-export/*.cs' $editorScripts.FullName
+```
+
 ## 5단계 화면과 오디오
 
 4단계와 동일한 출력 폴더에 추가로 내보냅니다. Unity 편집기용 복사본에서 실행하고, 원본 에셋과 씬 파일을 보존합니다.
 
 ```powershell
-Copy-Item 'tools/unity-export/*.cs' 'build/unity-export/project/Assets/Editor'
 $data = Join-Path (Get-Location) 'build\unity-export\Stage 4 화면'
 unity run '.\build\unity-export\project' --editor-version 6000.0.85f2 --timeout 300 -- -force-d3d11 -executeMethod StageOneExporter.ExportPresentationBatch -jelly-stage5-root "$data"
 $exe = '.\build\vs2022-x64\Release\JellyGameOpenGL.exe'
@@ -19,10 +41,9 @@ $exe = '.\build\vs2022-x64\Release\JellyGameOpenGL.exe'
 
 ## 4단계 게임 화면
 
-저장소 루트에서 실행합니다. `build/unity-export/project`는 원본 Unity 프로젝트의 편집기용 복사본입니다. `-jelly-stage4-reference`를 사용하면 D3D11로 원본 비교 PNG를 생성합니다.
+`-jelly-stage4-reference`를 사용하면 D3D11로 원본 비교 PNG를 생성합니다.
 
 ```powershell
-Copy-Item 'tools/unity-export/*.cs' 'build/unity-export/project/Assets/Editor'
 $data = Join-Path (Get-Location) 'build\unity-export\Stage 4 화면'
 $out = New-Item -ItemType Directory -Path 'build\parity\stage-4' -Force
 unity run '.\build\unity-export\project' --editor-version 6000.0.85f2 --timeout 300 -- -force-d3d11 -executeMethod StageOneExporter.ExportVisualBatch -jelly-stage4-root "$data" -jelly-stage4-reference
@@ -41,7 +62,7 @@ foreach ($viewName in 'idle','start','jump','growth','chocolate','water','lens',
 
 ## 3단계 전체 맵
 
-`GameSampleExporter.cs`, `StageOne*.cs`, `StageTwoExporter.cs`, `StageThreeExporter.cs`를 Unity 프로젝트 복사본의 `Assets/Editor/`에 넣습니다. 저장소 루트에서 다음 명령을 실행합니다.
+공통 준비를 마친 뒤 저장소 루트에서 다음 명령으로 전체 맵을 내보냅니다.
 
 ```powershell
 $map = Join-Path (Get-Location) 'build\unity-export\Stage 3 전체 맵'
@@ -77,7 +98,7 @@ ctest --test-dir build/vs2022-x64 -C Release --output-on-failure
 
 ## 1단계 전체 씬과 실행 표본
 
-`GameSampleExporter.cs`와 `StageOne*.cs`를 Unity 프로젝트 복사본의 `Assets/Editor/`에 넣습니다. Unity에서 **Tools → JellyGame → Export Stage One**을 선택하거나 저장소 루트에서 다음 명령을 실행합니다. CLI에 OpenGL 저장소 기준으로 만든 출력 절대 경로를 넘깁니다.
+공통 준비를 마친 뒤 Unity에서 **Tools → JellyGame → Export Stage One**을 선택하거나 저장소 루트에서 다음 명령을 실행합니다. CLI에 OpenGL 저장소 기준으로 만든 출력 절대 경로를 넘깁니다.
 
 ```powershell
 $export = Join-Path (Get-Location) 'build\unity-export\Stage 1 데이터'

@@ -1,10 +1,10 @@
-# Android 10단계 개발 앱
+# Android 앱 빌드와 검증
 
-현재 앱은 Windows 검증본의 맵과 UI·오디오 에셋을 읽어 SDL GPU Vulkan에서 타이틀부터 결과까지 실행합니다. 왼쪽 스틱으로 이동하고 오른쪽 버튼으로 점프합니다. 설정에서는 이어서 하기, 소리, 다시 하기, 종료를 선택할 수 있습니다. Android 뒤로 가기는 플레이 중 설정을 열고, 설정과 결과 화면에서는 타이틀 복귀 메뉴를 엽니다. [10단계 검증 기록](../../docs/10단계_검증_기록.md)
+현재 앱은 Windows와 공용 맵·UI·오디오 에셋 및 게임 런타임을 사용합니다. SDL GPU Vulkan과 Jolt에서 타이틀부터 결과까지 실행합니다. Android 10(API 29) 이상과 Vulkan 1.1이 필요합니다. 왼쪽 스틱과 오른쪽 점프 버튼을 함께 사용할 수 있으며, 화면을 벗어나거나 운영체제에서 취소한 터치는 해제됩니다. Android 뒤로 가기는 플레이 중 설정을 열고, 설정과 결과 화면에서는 타이틀 복귀 메뉴를 엽니다. [11단계 검증 기록](../../docs/11단계_재개_기록.md#android-가상-기기-검증) · [Android 파일별 분석](../../docs/컴파일_소스_상세_분석.md#android-앱과-물리-비교-씬)
 
 ## 개발 APK 빌드
 
-Android SDK 플랫폼 36, Build Tools 36.0.0, NDK `30.0.16248370`, CMake와 Ninja, JDK 17이 필요합니다. `Build.ps1`은 고정 버전의 SDL3·miniaudio·nlohmann/json·GLM·Jolt·RecastNavigation·Gradle을 내려받아 해시를 검사하고 `build/stage10/JellyGameAndroidStage10-debug.apk`를 생성합니다. `-OutputApk`로 출력 경로를 지정할 수 있습니다. 기본 ABI는 `x86_64,arm64-v8a`이고 `-Abis`로 하나를 선택할 수 있습니다.
+Android SDK 플랫폼 36, Build Tools 36.0.0, NDK `30.0.16248370`, CMake와 Ninja, JDK 17이 필요합니다. `Build.ps1`은 고정 버전의 SDL3·miniaudio·nlohmann/json·GLM·Jolt·RecastNavigation·Gradle을 내려받아 해시를 검사하고 `assembleDebug`를 실행합니다. 기본 APK 경로는 기존 이름인 `build/stage10/JellyGameAndroidStage10-debug.apk`입니다. `-OutputApk`로 경로를 지정할 수 있습니다. 기본 ABI는 `x86_64,arm64-v8a`이며 `-Abis`로 선택합니다.
 
 저장소 루트의 PowerShell에서 실행합니다. `-Content`는 6단계 검증 ZIP을 푼 `content` 경로입니다. 생략하면 `build/stage6-20261203/release-package/content`를 사용합니다.
 
@@ -35,11 +35,31 @@ adb -s $device shell input keyevent KEYCODE_Y
 adb -s $device shell run-as com.jellygame.stage7 cat files/stage9-replay.csv
 ```
 
-`F6`은 원본 오디오 클립과 믹서를 검사하고, `F9`은 현재 프레임을 `files/stage10-capture.png`에 저장합니다. 검증 앱을 실행하기 전에 앱 전용 `files/mute-test-audio`를 만들면 앱 오디오만 음소거되고 첫 게임의 목표 시드가 Windows 기준 캡처와 맞춰집니다. 이 상태에서 `F7`은 시간 초과, `F8`은 저울 체크포인트를 사용해 결과 화면을 시험합니다.
+`F6`은 원본 오디오 클립과 믹서를 검사하고, `F9`은 현재 프레임을 `files/stage10-capture.png`에 저장합니다. 검증 앱을 실행하기 전에 앱 전용 `files/mute-test-audio`를 만들면 앱 오디오만 음소거되고 첫 게임의 목표 시드가 Windows 기준 캡처와 맞춰집니다. 이 상태에서 `F7`은 시간 초과, `F8`은 저울 체크포인트를 사용해 결과 화면을 시험합니다. 앱 내부 파일을 `run-as`로 읽거나 생성하는 명령은 Debug 또는 Profiling에서 실행하며, Profiling 패키지 ID에는 `.profile`이 붙습니다.
+
+## Release와 Profiling APK
+
+`Build.ps1`이 준비한 Gradle·SDL3 등 공용 의존성을 사용합니다. 아래는 JDK 17과 SDK 루트, 검증에 사용한 CMake 4.4.5·Ninja 1.13.2의 실행 폴더를 변수에 지정한 뒤 저장소 루트에서 실행하는 예입니다.
+
+```powershell
+$env:JAVA_HOME = $javaHome
+$env:ANDROID_HOME = $androidSdk
+$env:GRADLE_USER_HOME = (Resolve-Path 'build/stage7/gradle-cache').Path
+$env:PATH = "$cmakeBin;$ninjaBin;$env:PATH"
+$contentPath = (Resolve-Path 'build/stage6-20261203/release-package/content').Path
+$androidOutput = 'C:\temp\JellyGame-android'
+
+& '.\build\stage7\gradle-9.6.0\bin\gradle.bat' -p android/stage7 `
+    :app:assembleRelease :app:assembleProfiling `
+    "-Pstage7Content=$contentPath" "-Pstage7NativeBuildDir=$androidOutput" `
+    '-Pstage7CMake=4.4.5' '-Pandroid.overridePathCheck=true'
+```
+
+위 구성에서 출력은 `$androidOutput/app/outputs/apk/` 아래에 생성됩니다. Release는 서명 전 APK이며, Profiling은 디버그 키로 서명된 계측 APK입니다. 의존성이 모두 캐시된 검증 환경에서는 Gradle에 `--offline`을 추가했습니다. 시험 APK의 서명·정렬 및 가상 기기 결과는 11단계 기록에 있습니다. [최신 시험 산출물](../../docs/11단계_재개_기록.md#android-빌드)
 
 ## 그래픽 옵션
 
-메인 메뉴의 옵션 또는 게임 중 설정에서 **그래픽**을 열 수 있습니다. 품질 상·중·하는 메인 3D 렌더링 해상도의 100%·80%·60%를 선택합니다. HUD와 글자는 화면 해상도로 그립니다. 최대 프레임은 60 FPS와 120 FPS 중에서 선택하며, 120 Hz 모드를 지원하는 화면에서 120 FPS를 선택할 수 있습니다. 기본값은 중·60 FPS이며 선택은 앱 재실행 후에도 유지됩니다.
+메인 메뉴의 옵션 또는 게임 중 설정에서 **그래픽**을 열 수 있습니다. 품질 상·중·하는 메인 3D 렌더링 해상도의 100%·80%·60%를 선택합니다. HUD와 글자는 화면 해상도로 그립니다. 최대 프레임은 60 FPS가 기본이며, 120 Hz 모드를 지원하는 화면에서 120 FPS를 선택할 수 있습니다. 선택은 앱 재실행 후에도 유지됩니다. 실행 중 지속 부하나 열 상태에 따라 적용 해상도나 프레임 제한이 낮아질 수 있으며, 30 FPS 적용 시 게임 업데이트를 두 번으로 나눕니다. [성능 정책](../../docs/컴파일_소스_상세/src/AndroidPerformancePolicy.h.md) · [30·60 FPS 판정 검사](../../docs/컴파일_소스_상세/tests/PlaybackCadenceTest.cpp.md)
 
 ## Android 디버그 프로파일러
 

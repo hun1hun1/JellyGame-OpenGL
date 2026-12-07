@@ -1,6 +1,6 @@
 # JellyGame-OpenGL
 
-Unity로 제작한 JellyGame을 Windows x64 C++17 및 OpenGL 3.3 Core로 이식하는 프로젝트입니다.
+Unity로 제작한 JellyGame을 C++17로 이식하는 프로젝트입니다. Windows x64는 GLFW와 OpenGL 3.3 Core를 사용하고, Android는 SDL3와 Vulkan을 사용합니다. 두 앱은 게임 규칙·맵·UI·오디오 데이터와 C++ 런타임을 공유합니다. [소스 구조](docs/컴파일_소스_분석_보고서.md) · [파일별 상세 분석](docs/컴파일_소스_상세_분석.md) · [이식 계획](docs/소스_이식_계획.md)
 
 ## VS Code에서 구성 및 빌드
 
@@ -12,6 +12,14 @@ cmake --build --preset vs2022-x64-release
 ```
 
 프리셋의 출력 폴더는 `build/vs2022-x64`입니다. `build` 아래에는 Unity 실행용 데이터와 비교 이미지도 들어 있으므로, VS Code에서 전체 `build` 폴더를 지우는 메뉴를 실행하기 전에 대상 경로를 확인합니다.
+
+Windows 기본 구성은 PhysX를 사용합니다. Android와 같은 Jolt 구성은 `JELLYGAME_USE_JOLT=ON`으로 빌드하고, 전체 맵 재생 테스트를 등록하려면 `JELLYGAME_STAGE9_CONTENT`에 `play.json`이 있는 콘텐츠 폴더를 설정합니다. [Jolt 구성과 검증](docs/9단계_검증_기록.md#다시-실행하는-방법)
+
+## Android 앱 빌드와 검증
+
+Android 앱은 API 29 이상과 Vulkan 1.1을 요구하며, 게임 실행용 ARM64와 에뮬레이터용 x86_64를 빌드할 수 있습니다. APK에는 공용 맵·UI·오디오와 Android용 SPIR-V 셰이더가 함께 들어갑니다. [SDK 준비 및 APK 빌드](android/stage7/README.md) · [Android 10·17 에뮬레이터 검증](docs/11단계_재개_기록.md#android-가상-기기-검증)
+
+루트의 `Simulation.zip`은 5단계 당시의 Windows 산출물입니다. 현재 구성의 Windows·Android 빌드 및 검증 결과는 11단계 기록에서 확인할 수 있습니다. [11단계 검증 기록](docs/11단계_재개_기록.md#2026-12-06-재개-결과)
 
 ## 5단계 타이틀과 게임 실행
 
@@ -78,11 +86,11 @@ $data = '.\build\unity-export\Stage 2 플레이'
 
 일반적인 색 변화에서는 약 0.5초의 보간이 끝난 다음 업데이트에 판정 색이 갱신됩니다. 그전에는 HUD나 모델에 보이는 색과 저울이 읽는 색이 다를 수 있습니다. 흰 젤리를 흡수하면 판정 색이 즉시 흰색으로 초기화됩니다.
 
-`O`는 저울 밖에서도 판정 색과 현재 레벨을 목표값으로 설정합니다. 이 입력으로 바뀐 값은 다음 색·레벨 갱신이나 세션 초기화 전까지 판정에 쓰일 수 있습니다. `O`를 눌러도 모델의 색과 크기는 직접 바뀌지 않습니다. [Unity 기준 빌드 기록](Unity_기준_빌드_기록.md)
+`O`는 저울 밖에서도 판정 색과 현재 레벨을 목표값으로 설정합니다. 이 입력으로 바뀐 값은 다음 색·레벨 갱신이나 세션 초기화 전까지 판정에 쓰일 수 있습니다. `O`를 눌러도 모델의 색과 크기는 직접 바뀌지 않습니다. [Unity 기준 빌드 기록](docs/Unity_기준_빌드_기록.md)
 
 ## 1단계 테스트 씬 실행
 
-저장소 루트에서 다음 명령을 실행합니다. 현재 작업 폴더에는 Unity에서 내보낸 데이터와 Windows x64 Release 실행 파일이 있습니다.
+Unity 샘플 데이터를 내보내고 Windows x64 Release를 빌드한 뒤 저장소 루트에서 실행합니다.
 
 ```powershell
 & '.\build\vs2022-x64\Release\JellyGameOpenGL.exe' --stage1-sample '.\build\unity-export\Stage 1 데이터'

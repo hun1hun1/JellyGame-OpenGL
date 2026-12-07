@@ -506,9 +506,16 @@ int main(int, char**)
                 case SDL_EVENT_FINGER_DOWN:
                     press(change.tfinger.fingerID, touchPoint(change.tfinger));
                     break;
-                case SDL_EVENT_FINGER_MOTION:
-                    drag(change.tfinger.fingerID, touchPoint(change.tfinger));
+                case SDL_EVENT_FINGER_MOTION: {
+                    const auto& finger = change.tfinger;
+                    const auto point = touchPoint(finger);
+                    if (StageTen::ScreenLayout::IsTouchOnSurface({finger.x, finger.y})) {
+                        drag(finger.fingerID, point);
+                    } else {
+                        release(finger.fingerID, point, true);
+                    }
                     break;
+                }
                 case SDL_EVENT_FINGER_UP:
                 case SDL_EVENT_FINGER_CANCELED:
                     release(change.tfinger.fingerID, touchPoint(change.tfinger),

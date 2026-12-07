@@ -2,8 +2,8 @@
 
 ## 프로젝트와 참고 문서
 
-- Unity로 만든 JellyGame을 Windows x64용 C++17·OpenGL 3.3 Core 프로젝트로 이식합니다. 현재 빌드는 CMake와 vcpkg를 사용하며, 창·입력은 GLFW, OpenGL 함수 로딩은 GLAD, 수학 연산은 GLM을 사용합니다.
-- 작업 순서와 단계별 완료 기준은 [소스 이식 계획](소스_이식_계획.md)을 따릅니다. Unity 스크립트의 역할과 씬 연결은 [기존 소스 코드 분석](기존_소스_코드_분석.md)을 참고합니다.
+- Unity로 만든 JellyGame을 C++17로 이식합니다. Windows x64는 CMake·vcpkg와 GLFW·GLAD·OpenGL 3.3 Core를, Android는 Gradle·NDK·CMake와 SDL3·Vulkan을 사용합니다. 게임 규칙과 GLM 기반 수학, 맵·UI·오디오 데이터는 공유합니다.
+- 작업 순서와 단계별 완료 기준은 [소스 이식 계획](docs/소스_이식_계획.md)을 따릅니다. [현재 파일별 분석](docs/컴파일_소스_상세_분석.md)과 [Unity 원본 소스 분석](docs/기존_소스_코드_분석.md)을 참고합니다.
 - 게임 동작, 화면, 오디오의 비교 기준은 이식 계획에 기록된 원본 Unity `Build.zip`입니다. 기준 빌드와 Unity 소스가 다르면 재현 입력과 관측 결과를 기록하고 기준 빌드에 맞춥니다. Unity 소스나 씬 설정에서 읽은 값은 빌드에서 관측한 값과 구분해 기록합니다.
 
 ## C++ 코딩 표준

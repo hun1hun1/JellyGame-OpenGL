@@ -701,6 +701,8 @@ PhysicsWorld::PhysicsWorld(const ContentSource& content, const Json& scene, Even
     : content(content), source(scene), report(std::move(report)),
       impl(std::make_unique<Impl>(content, scene, this->report, seed, std::make_unique<WorldResources>()))
 {
+    // The first round can use the constructed world without calling Game::Restart().
+    PlacePlayer(impl->spawn);
 }
 
 PhysicsWorld::~PhysicsWorld() = default;

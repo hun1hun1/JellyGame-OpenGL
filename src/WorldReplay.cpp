@@ -288,6 +288,21 @@ void Replay::VerifyController(const ContentSource& content)
     Sample("fixture_sphere_offset", displacement);
     Require(pushed && displacement.x > 0.4f, "Capsule contact did not push the original sphere fixture.");
     Value("check", "fixture_ground_step_ramp_push", 1);
+
+    auto spawnFixture = fixture;
+    spawnFixture["spawn"] = vector(UnitySpace::ConvertVector(base));
+    constexpr std::uint32_t seed = 47;
+    PhysicsWorld firstRound(content, spawnFixture, {}, seed);
+    const auto initialContact = firstRound.MovePlayer(glm::vec3(0), seconds);
+    const glm::vec3 firstInput(0.05f, -0.02f, 0);
+    const auto initialMove = firstRound.MovePlayer(firstInput, seconds);
+    firstRound.Restart(seed);
+    firstRound.PlacePlayer(base);
+    const auto retryContact = firstRound.MovePlayer(glm::vec3(0), seconds);
+    const auto retryMove = firstRound.MovePlayer(firstInput, seconds);
+    Require(initialContact.grounded && retryContact.grounded && initialMove.grounded == retryMove.grounded &&
+        glm::distance(initialMove.position, retryMove.position) < 1e-5f,
+        "A fresh spawn on the floor must have the same support and first movement as a restart.");
 }
 
 void Replay::VerifyAuthoredMap()

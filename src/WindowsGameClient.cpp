@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <iostream>
 #include <map>
+#include <string>
 #include <string_view>
 
 namespace {
@@ -253,10 +254,11 @@ private:
 };
 
 int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture, bool checkpoint, EventSink report,
-    const std::wstring_view viewName, bool stageFive, const UserFiles& userFiles)
+    const std::wstring_view viewName, int stage, const UserFiles& userFiles)
 {
     const bool wholeMap = scene.value("wholeMap", false);
-    const bool stageFour = scene.contains("visual") && scene.at("visual").is_object();
+    const bool stageFour = stage >= 4;
+    const bool stageFive = stage == 5;
     const Json* comparison = nullptr;
     if (!stageFive && !viewName.empty()) {
         const auto requested = fs::path(viewName).u8string();
@@ -666,7 +668,10 @@ int RunPlayScene(const fs::path& root, const fs::path& trace, const fs::path& ca
     try {
         const auto scene = ContentSource(root).ReadJson("play.json");
         const bool wholeMap = stage >= 3;
-        const bool visuals = scene.contains("visual") && scene.at("visual").is_object();
+        const auto visual = scene.find("visual");
+        // JsonUtility serializes the null visual record in Stage 2 and 3 as an object with default fields.
+        const bool visuals = visual != scene.end() && visual->is_object() &&
+            !visual->value("unityVersion", std::string{}).empty();
         if (scene.value("wholeMap", false) != wholeMap || visuals != (stage >= 4)) {
             throw std::runtime_error("The play.json export does not match the requested stage.");
         }
@@ -711,7 +716,7 @@ int RunPlayScene(const fs::path& root, const fs::path& trace, const fs::path& ca
             }
             return 0;
         }
-        return RenderPlay(root, scene, capture, scaleCheckpoint, report, view, stage == 5, userFiles);
+        return RenderPlay(root, scene, capture, scaleCheckpoint, report, view, stage, userFiles);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

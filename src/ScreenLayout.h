@@ -52,6 +52,12 @@ struct ScreenLayout {
         return surfaceSize.x / surfaceSize.y;
     }
 
+    static bool IsTouchOnSurface(glm::vec2 normalizedPoint)
+    {
+        return normalizedPoint.x >= 0 && normalizedPoint.x <= 1 &&
+            normalizedPoint.y >= 0 && normalizedPoint.y <= 1;
+    }
+
     static glm::uvec2 WorldRenderSize(glm::uvec2 outputSize, int scalePercent = GraphicsSettings{}.scalePercent)
     {
         const float renderScale = scalePercent / 100.0f;
