@@ -2,6 +2,10 @@
 
 Unity로 제작한 JellyGame을 C++17로 이식하는 프로젝트입니다. Windows x64는 GLFW와 OpenGL 3.3 Core를 사용하고, Android는 SDL3와 Vulkan을 사용합니다. 두 앱은 게임 규칙·맵·UI·오디오 데이터와 C++ 런타임을 공유합니다. [소스 구조](docs/컴파일_소스_분석_보고서.md) · [파일별 상세 분석](docs/컴파일_소스_상세_분석.md) · [이식 계획](docs/소스_이식_계획.md)
 
+## 현재 개발 상태
+
+Windows와 Android에서 기본 싱글플레이의 타이틀, 전체 맵, 성공·실패와 재시작이 연결되어 있습니다. 11단계 구현을 Windows Release와 Android 10·17 에뮬레이터에서 검증했고, 갤럭시 S22 ARM64 계측 빌드에서도 화면·조작과 결과·재시작을 확인했습니다. S22의 전체 맵 재생에서는 Windows와 다른 흡수 이벤트와 점수가 재현됐습니다. 저사양 ARM64 실기기 성능 검증과 12단계 배포 검증이 남아 있습니다. 무한 시간·무한 스테이지·멀티플레이어 .io 모드는 확장 계획에 있습니다. [이식 진행 상황](docs/소스_이식_계획.md#현재-진행-상황) · [S22 실기기 검증](docs/11단계_재개_기록.md#2026-12-07-갤럭시-s22-실기기-검증) · [확장 계획](docs/게임_시스템_확장_계획.md)
+
 ## VS Code에서 구성 및 빌드
 
 Visual Studio 2022의 **C++를 사용한 데스크톱 개발**, CMake 및 vcpkg를 설치하고 `VCPKG_ROOT`를 vcpkg 설치 폴더로 설정합니다. VS Code에서 프로젝트 폴더를 열고 CMake Tools 명령 **CMake: Select Configure Preset**에서 **Visual Studio 2022 x64**를, **CMake: Select Build Preset**에서 **Visual Studio 2022 x64 Release**를 선택합니다. PC별 vcpkg 또는 CMake 경로는 Git에서 제외하는 `CMakeUserPresets.json`에서 설정할 수 있습니다.
@@ -19,7 +23,7 @@ Windows 기본 구성은 PhysX를 사용합니다. Android와 같은 Jolt 구성
 
 Android 앱은 API 29 이상과 Vulkan 1.1을 요구하며, 게임 실행용 ARM64와 에뮬레이터용 x86_64를 빌드할 수 있습니다. APK에는 공용 맵·UI·오디오와 Android용 SPIR-V 셰이더가 함께 들어갑니다. [SDK 준비 및 APK 빌드](android/stage7/README.md) · [Android 10·17 에뮬레이터 검증](docs/11단계_재개_기록.md#android-가상-기기-검증)
 
-루트의 `Simulation.zip`은 5단계 당시의 Windows 산출물입니다. 현재 구성의 Windows·Android 빌드 및 검증 결과는 11단계 기록에서 확인할 수 있습니다. [11단계 검증 기록](docs/11단계_재개_기록.md#2026-12-06-재개-결과)
+루트의 `Simulation.zip`은 5단계 당시의 Windows 산출물입니다. 현재 Windows 빌드는 위 프리셋으로 생성합니다. 11단계 Android 시험 APK와 검증 로그는 시험 환경의 로컬 `build/` 산출물입니다. [11단계 검증 기록과 시험 APK](docs/11단계_재개_기록.md#android-빌드)
 
 ## 5단계 타이틀과 게임 실행
 

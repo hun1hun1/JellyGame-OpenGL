@@ -1,13 +1,14 @@
 # Windows·Android 공용 코드 리팩토링 및 Android 최적화 계획
 
-2026-12-06 현재 체크아웃 `417310e`와 그 위의 전체 화면, 터치 UI, 그래픽 옵션 및 계측 변경을 기준으로 작성했습니다. 구현 순서와 합격 기준은 이 계획에서 제안합니다. [소스 이식 계획](../../소스_이식_계획.md) · [현재 소스 구조](../../컴파일_소스_분석_보고서.md) · [11단계 실행 결과](../../11단계_재개_기록.md#2026-12-06-재개-결과)
+2026년 12월 6일 `417310e` 위의 전체 화면·터치 UI·그래픽 옵션·계측 변경을 기준으로 세운 계획입니다. 아래 작업 순서와 체크리스트는 착수 당시의 범위와 합격 기준입니다. 완료된 구현과 실행 검증은 11단계 기록에 정리합니다. [소스 이식 계획](../../소스_이식_계획.md) · [현재 소스 구조](../../컴파일_소스_분석_보고서.md) · [11단계 실행 결과](../../11단계_재개_기록.md#2026-12-06-재개-결과)
 
 ## 구현 기록
 
 - Windows와 Android가 같은 CMake 타깃으로 런타임, 월드, 표시 코드를 링크합니다. 기존 CLI와 Android 앱 ID를 유지하면서 파일을 역할별 이름으로 변경했습니다. `GameClientSession`에서 재시작·입력 허용·결과·발소리 판정을 공용 처리하고, `ScreenFlow`와 `PlayerVisualMotion`이 화면 전환과 캐릭터 포즈를 각각 담당합니다. [공용 세션](../../../src/GameClientSession.cpp) · [화면 흐름](../../../src/ScreenFlow.cpp) · [플레이어 시각 처리](../../../src/PlayerVisualMotion.cpp)
 - Android에서 첫 게임 로딩 중 물리 월드, 3D 파이프라인과 텍스처를 준비합니다. 재시작할 때 Jolt 충돌 메시와 생성된 내비메시를 재사용하며, 물리 객체·접촉·타이머·Detour 질의 상태는 새 판에 맞게 초기화합니다. [Android 실행](../../../android/stage7/app/src/main/cpp/AndroidGameClient.cpp) · [Jolt 재시작](../../../src/JoltWorld.cpp)
 - Android 저화질에서 그림자 텍스처를 최대 512px로 제한하고 미니맵 배경 렌더링 간격을 약 50ms로 늘립니다. UI와 방향 표시는 화면 프레임마다 갱신합니다. 성능 정책이 저장된 설정을 기준으로 실행 중 적용값을 변경하며, `SEVERE` 이상에서 저화질·30 FPS로 전환합니다. 지속 부하 판단은 2초 단위로 하고, 복구는 낮은 열 상태에서 12초 동안 프레임이 안정된 뒤 시작합니다. 수치는 실기기에서 검증할 초기값입니다. [SDL GPU 렌더러](../../../android/stage7/app/src/main/cpp/SdlGpuWorldRenderer.cpp) · [Android 성능 정책](../../../src/AndroidPerformancePolicy.h)
-- Android 앱 실행, 해상도별 실제 표시·터치, 열과 프레임 유지, 첫 진입·재시작 로딩과 메모리의 전후 비교는 에뮬레이터와 실기기 검증에서 진행합니다. 기존 S22 계측은 변경 전에 얻은 기준값입니다.
+- Android 10·17 에뮬레이터에서 화면·터치·복귀를 검증했고, 가상 열 상태로 30 FPS 전환과 60 FPS 복구를 확인했습니다. Android 10 에뮬레이터에서 첫 진입·재시작 시간, 프레임과 메모리를 단기 계측했습니다. 기존 S22 계측은 최적화 전 기준값이며, 최신 ARM64 실기기의 표시 간격·발열·장시간 성능과 메모리 추이는 미검증입니다. [가상 기기 결과](../../11단계_재개_기록.md#android-가상-기기-검증) · [Android 10 단기 계측](../../11단계_재개_기록.md#2026-12-07-android-10-재검증)
+- Android 표시·열 상태와 오디오 포커스의 JNI 진입점은 `AndroidGameClient.cpp`에, 계측 JNI 진입점은 `AndroidProfiler.cpp`에 있습니다. [Android 실행](../../../android/stage7/app/src/main/cpp/AndroidGameClient.cpp) · [Android 프로파일러](../../../android/stage7/app/src/main/cpp/AndroidProfiler.cpp)
 
 ## 1. 목표와 범위
 
@@ -15,9 +16,9 @@
 - **성능 최적화**는 Android 실기기를 중심으로 진행합니다. 지원 범위의 저사양 기기에서 장시간 플레이할 때 60 FPS 유지를 목표로 하고, 부하나 발열로 60 FPS가 어려울 때는 30 FPS를 유지하는 것을 최소 합격 기준으로 삼습니다. Windows는 같은 구조 변경의 빌드와 동작 회귀를 검증합니다.
 - Windows의 GLFW/OpenGL과 기본 PhysX·선택 Jolt, Android의 SDL3/Vulkan과 Jolt 구성을 유지합니다. 기존 콘텐츠 형식, 사용자 설정과 조작 방식, CLI 및 배포 호환성도 이번 변경의 검증 대상에 포함합니다.
 
-## 2. 현재 코드와 책임 배치
+## 2. 착수 당시 코드와 목표 책임 배치
 
-| 책임 | 현재 구조 | 변경 후 소유자 |
+| 책임 | 착수 당시 구조 | 계획한 소유자 |
 | --- | --- | --- |
 | 앱 입력·출력 | Windows는 `GlfwPlayPlatform`과 `StageTwoRender`, Android는 `Main`·`MobilePresentation`·`JellyGameActivity`에서 OS 입력, 화면, 복귀를 처리합니다. | 각 플랫폼 클라이언트가 창·서피스·입력·포커스·생명주기와 오디오 출력 장치를 소유합니다. 플랫폼 입력은 공용 명령으로 바꿔 전달합니다. [Windows 입력](../../../src/GlfwPlayPlatform.cpp) · [Android 진입점](../../../android/stage7/app/src/main/cpp/AndroidGameClient.cpp) |
 | 한 판의 진행과 화면 전환 | Windows `StageTwoRender.cpp`와 Android `Main.cpp`에서 시작·재시작, 도움말과 일시정지, 결과 전환, 발소리 등 상태 변경에 따른 처리를 각각 실행합니다. 기존 `RuntimeSession`과 `StageFiveFlow`에도 시간·전환 규칙이 있습니다. | `GameClientSession`이 시뮬레이션·화면 상태·오디오에 전달할 정보를 결정합니다. `GameSimulation`이 월드·플레이어 운동을 소유하고, 기존 `RuntimeSession`과 경기 상태가 시간·점수·저울·결과를 담당합니다. `ScreenFlow`는 타이틀·프롤로그·플레이·결과 등의 전환을 정의합니다. [Windows 실행 루프](../../../src/WindowsGameClient.cpp) · [Android 실행 루프](../../../android/stage7/app/src/main/cpp/AndroidGameClient.cpp) · [RuntimeSession](../../../src/RuntimeSession.cpp) · [ScreenFlow](../../../src/ScreenFlow.cpp) |
@@ -30,7 +31,7 @@
 
 첫 작업에서는 새 이름에 맞는 역할을 확인하고 기존 파일을 이동합니다. 아래에서 목표 파일이 여러 개인 경우, 이동 후 호출 관계가 검증된 시점에 책임 단위로 나눕니다. 헤더, 소스, CMake·스크립트·현재 문서 참조를 같은 변경으로 갱신합니다.
 
-| 현재 파일 | 목표 이름 | 포함하는 책임 |
+| 착수 당시 파일 | 목표 이름 | 포함하는 책임 |
 | --- | --- | --- |
 | `StageAsset.*` | `ContentSource.*` | 콘텐츠 경로, JSON 및 메시 읽기. 이미 있는 `ContentSource` 이름을 파일에도 사용합니다. |
 | `StageTwoGame.*` | `GameSimulation.*` | 한 판의 월드와 플레이어, 갱신 순서와 재시작. 검증 루틴은 `GameScenarioChecks.*`로 이동합니다. |
