@@ -64,6 +64,26 @@ main section + section { border-top: 1px solid var(--line); }
 .case p:last-child { margin-bottom: 0; }
 .case b { color: var(--ink); }
 .case .jump { display: flex; gap: 4px 12px; flex-wrap: wrap; padding-top: 4px; font-size: 12px; }
+.stage-legend { display: flex; flex-wrap: wrap; gap: 4px 22px; margin-bottom: 14px; color: var(--muted); font-size: 13px; }
+.stage-arrow { color: var(--accent); font: 700 20px/1.3 var(--mono); }
+.stage-maps { display: grid; gap: 9px; }
+.stage-map { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2.65fr); border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.stage-origin { min-width: 0; padding: 13px 15px; background: #edf2ec; border-radius: 7px 0 0 7px; }
+.stage-origin h3 { font-size: 15px; margin-bottom: 6px; }
+.stage-origin a { display: block; width: fit-content; }
+.stage-edges { margin: 0; padding: 3px 13px; list-style: none; }
+.stage-edge { display: grid; grid-template-columns: 26px minmax(0, 1fr); align-items: start; gap: 5px; padding: 8px 0; }
+.stage-edge + .stage-edge { border-top: 1px solid var(--line); }
+.stage-edge p { margin: 0; color: var(--muted); font-size: 13px; }
+.stage-edge p code { white-space: normal; }
+.stage-renames-title { font-size: 18px; margin: 24px 0 8px; }
+.stage-renames-note { color: var(--muted); font-size: 13px; margin: 0 0 9px; }
+.stage-rename-group { border: 1px solid var(--line); border-radius: 7px; background: var(--surface); margin-bottom: 6px; }
+.stage-rename-group summary { padding: 8px 12px; cursor: pointer; }
+.stage-rename-group summary:hover { background: #f3f6f2; }
+.stage-rename-list { list-style: none; margin: 0; padding: 0 12px 4px; }
+.stage-rename { display: grid; grid-template-columns: minmax(0, 1fr) 24px minmax(0, 1.6fr); align-items: baseline; gap: 7px; border-top: 1px solid var(--line); padding: 6px 0; }
+.stage-rename small { display: block; color: var(--muted); font-size: 12px; }
 .controls { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 12px; margin: 16px 0 10px; }
 .controls label { color: var(--muted); display: grid; gap: 4px; font-size: 12px; min-width: 0; }
 .controls input, .controls select { width: 100%; min-width: 0; background: var(--surface); color: var(--ink); border: 1px solid #9bafa3; border-radius: 6px; padding: 8px 10px; font: inherit; font-size: 14px; min-height: 40px; }
@@ -129,6 +149,9 @@ footer { border-top: 1px solid var(--line); padding: 15px 0 24px; color: var(--m
     .sequence, .cases, .flow, .viewer, .evidence { grid-template-columns: minmax(0, 1fr); }
     .flow { gap: 23px; }
     .flow section:not(:last-child)::after { content: '↓'; top: auto; bottom: -24px; right: calc(50% - 6px); }
+    .stage-map { grid-template-columns: minmax(0, 1fr); }
+    .stage-origin { border-radius: 7px 7px 0 0; }
+    .stage-rename { grid-template-columns: minmax(0, 1fr) 20px minmax(0, 1.3fr); gap: 4px; }
     .controls { grid-template-columns: 1fr 1fr; }
     .controls label:first-child { grid-column: 1 / -1; }
     .file-list { max-height: 235px; }
@@ -142,7 +165,7 @@ footer { border-top: 1px solid var(--line); padding: 15px 0 24px; color: var(--m
     .hero .wrap { padding-block: 20px; }
     .viewer { display: block; }
     main section { padding-block: 18px; }
-    .step, .case, .evidence article { break-inside: avoid; }
+    .step, .case, .stage-map, .evidence article { break-inside: avoid; }
 }
 </style>
 </head>
@@ -153,6 +176,7 @@ footer { border-top: 1px solid var(--line); padding: 15px 0 24px; color: var(--m
         <nav aria-label="문서 목차">
             <a href="#sequence">변경 시퀀스</a>
             <a href="#structure">코드 구조</a>
+            <a href="#stage-files">Stage 파일 변경</a>
             <a href="#files">파일별 diff</a>
             <a href="#evidence">검증 기록</a>
         </nav>
@@ -272,6 +296,106 @@ footer { border-top: 1px solid var(--line); padding: 15px 0 24px; color: var(--m
             <p class="jump"><a href="#file-CMakeLists-txt">Windows 빌드 diff</a><a href="#file-src-WindowsGameClient-cpp">내보내기 판별 diff</a></p>
         </article>
     </div>
+</section>
+<section id="stage-files">
+    <div class="section-top">
+        <h2>Stage 파일의 이름 변경과 책임 분리</h2>
+        <p>이전 파일에서 오른쪽 화살표를 따라가면 새 파일과 담당 기능을 볼 수 있습니다. 밑줄이 있는 파일명을 누르면 해당 파일의 변경 이력과 Git diff가 열립니다.</p>
+    </div>
+    <p class="stage-legend"><span><span class="stage-arrow" aria-hidden="true">→</span> Git이 탐지한 이름 변경</span><span><span class="stage-arrow" aria-hidden="true">⇢</span> diff로 확인한 기능 추출·통합</span></p>
+    <div class="stage-maps">
+        <article class="stage-map">
+            <div class="stage-origin">
+                <h3>샘플 화면과 에셋 읽기</h3>
+                <a href="#file-src-UnitySamplePreview-cpp"><code>StageOneSample.cpp</code></a>
+            </div>
+            <ul class="stage-edges">
+                <li class="stage-edge"><span class="stage-arrow" aria-label="이름 변경">→</span><div><a href="#file-src-UnitySamplePreview-cpp"><code>UnitySamplePreview.cpp</code></a><p>Unity 샘플 렌더링 · <code>6880c30</code></p></div></li>
+                <li class="stage-edge"><span class="stage-arrow" aria-label="기능 추출">⇢</span><div><a href="#file-src-ContentSource-cpp"><code>StageAsset.cpp</code></a> → <a href="#file-src-ContentSource-cpp"><code>ContentSource.cpp</code></a><p><code>ReadJson()</code>·<code>LoadGeometry()</code>를 <code>417310e</code>에서 추출하고 <code>6880c30</code>에서 이름을 변경했습니다. Windows 파일과 Android APK 에셋에 공용 파서를 사용합니다.</p></div></li>
+            </ul>
+        </article>
+        <article class="stage-map">
+            <div class="stage-origin">
+                <h3>게임 실행과 프레임 갱신</h3>
+                <a href="#file-src-GameScenarioChecks-cpp"><code>StageTwoGame.cpp</code></a>
+                <a href="#file-src-GameSimulation-h"><code>StageTwoGame.h</code></a>
+            </div>
+            <ul class="stage-edges">
+                <li class="stage-edge"><span class="stage-arrow" aria-label="기능 추출">⇢</span><div><a href="#file-src-RuntimeSession-cpp"><code>RuntimeSession.cpp</code></a><p>시간 누적과 고정 프레임·일시정지 처리 · <code>417310e</code></p></div></li>
+                <li class="stage-edge"><span class="stage-arrow" aria-label="기능 추출">⇢</span><div><a href="#file-src-GameSimulation-cpp"><code>GameSimulation.cpp</code></a><p><code>Game::Advance()</code>와 플레이어·월드·카메라 갱신 · <code>6880c30</code></p></div></li>
+                <li class="stage-edge"><span class="stage-arrow" aria-label="이름 변경">→</span><div><a href="#file-src-GameScenarioChecks-cpp"><code>GameScenarioChecks.cpp</code></a><p><code>StageTwoGame.cpp</code>의 <code>VerifyController()</code>·<code>VerifyPlay()</code> 등 검증 코드 · <code>6880c30</code></p></div></li>
+                <li class="stage-edge"><span class="stage-arrow" aria-label="이름 변경">→</span><div><a href="#file-src-GameSimulation-h"><code>GameSimulation.h</code></a><p><code>StageTwoGame.h</code>에서 이어진 <code>Game</code> 인터페이스 · <code>6880c30</code></p></div></li>
+            </ul>
+        </article>
+        <article class="stage-map">
+            <div class="stage-origin">
+                <h3>판정·이동·흡수</h3>
+                <a href="#file-src-MatchRules-cpp"><code>StageTwoRules.cpp</code></a>
+                <a href="#file-src-MatchRules-h"><code>StageTwoRules.h</code></a>
+            </div>
+            <ul class="stage-edges">
+                <li class="stage-edge"><span class="stage-arrow" aria-label="이름 변경">→</span><div><a href="#file-src-MatchRules-cpp"><code>MatchRules.cpp</code></a> · <a href="#file-src-MatchRules-h"><code>MatchRules.h</code></a><p>점수, RGB 분류, 크기 성장, 저울과 결과 판정 · <code>6880c30</code></p></div></li>
+                <li class="stage-edge"><span class="stage-arrow" aria-label="기능 추출">⇢</span><div><a href="#file-src-PlayerMotor-cpp"><code>PlayerMotor.cpp</code></a><p><code>PlayerMotor::Update()</code>의 이동·점프·회전 · <code>6880c30</code></p></div></li>
+                <li class="stage-edge"><span class="stage-arrow" aria-label="기능 추출">⇢</span><div><a href="#file-src-JellyAbsorption-cpp"><code>JellyAbsorption.cpp</code></a><p><code>Jelly::Begin()</code>·<code>Jelly::FixedUpdate()</code>·<code>Jelly::Stay()</code>의 흡수 처리 · <code>6880c30</code></p></div></li>
+            </ul>
+        </article>
+        <article class="stage-map">
+            <div class="stage-origin">
+                <h3>플랫폼 실행 루프</h3>
+                <a href="#file-src-WindowsGameClient-cpp"><code>StageTwoRender.cpp</code></a>
+                <a href="#file-android-stage7-app-src-main-cpp-AndroidGameClient-cpp"><code>Main.cpp</code> · Android</a>
+            </div>
+            <ul class="stage-edges">
+                <li class="stage-edge"><span class="stage-arrow" aria-label="기능 추출">⇢</span><div><a href="#file-src-GlfwPlayPlatform-cpp"><code>GlfwPlayPlatform.cpp</code></a><p>Windows의 GLFW 창·키 입력·프레임 시간·버퍼 교환 · <code>417310e</code></p></div></li>
+                <li class="stage-edge"><span class="stage-arrow" aria-label="이름 변경">→</span><div><a href="#file-src-WindowsGameClient-cpp"><code>WindowsGameClient.cpp</code></a> · <a href="#file-android-stage7-app-src-main-cpp-AndroidGameClient-cpp"><code>AndroidGameClient.cpp</code></a><p>각 플랫폼의 게임 실행과 렌더러 호출 · <code>6880c30</code></p></div></li>
+                <li class="stage-edge"><span class="stage-arrow" aria-label="기능 통합">⇢</span><div><a href="#file-src-GameClientSession-cpp"><code>GameClientSession.cpp</code></a><p>일시정지·게임 갱신·재시작 처리를 공용화하고, Android의 30 FPS 프레임에서 게임 갱신을 두 번 수행 · <code>6880c30</code></p></div></li>
+            </ul>
+        </article>
+        <article class="stage-map">
+            <div class="stage-origin">
+                <h3>화면 상태와 UI 그리기</h3>
+                <a href="#file-src-OpenGlUiRenderer-cpp"><code>StageFive.cpp</code></a>
+                <a href="#file-src-GameUi-cpp"><code>StageFiveFlow.cpp</code></a>
+            </div>
+            <ul class="stage-edges">
+                <li class="stage-edge"><span class="stage-arrow" aria-label="기능 추출">⇢</span><div><a href="#file-src-GameUi-cpp"><code>StageFiveFlow.cpp</code></a><p><code>StageFive.cpp</code>에서 플랫폼 공용 UI 입력과 스프라이트 생성으로 분리 · <code>417310e</code></p></div></li>
+                <li class="stage-edge"><span class="stage-arrow" aria-label="이름 변경">→</span><div><a href="#file-src-OpenGlUiRenderer-cpp"><code>OpenGlUiRenderer.cpp</code></a><p><code>StageFive.cpp</code>에서 이어진 OpenGL 스프라이트 출력 · <code>6880c30</code></p></div></li>
+                <li class="stage-edge"><span class="stage-arrow" aria-label="이름 변경">→</span><div><a href="#file-src-GameUi-cpp"><code>GameUi.cpp</code></a><p><code>StageFiveFlow.cpp</code>에서 이어진 공용 UI 입력과 <code>Ui::Draw()</code> · <code>6880c30</code></p></div></li>
+                <li class="stage-edge"><span class="stage-arrow" aria-label="기능 추출">⇢</span><div><a href="#file-src-ScreenFlow-cpp"><code>ScreenFlow.cpp</code></a><p><code>StageFiveFlow.cpp</code>의 <code>Flow::Update()</code> 화면 전이·명령 처리 · <code>6880c30</code></p></div></li>
+            </ul>
+        </article>
+        <article class="stage-map">
+            <div class="stage-origin">
+                <h3>캐릭터 자세와 천 변형</h3>
+                <a href="#file-src-ClothSimulation-cpp"><code>StageFourMotion.cpp</code></a>
+                <a href="#file-src-WindowsGameClient-cpp"><code>StageTwoRender.cpp</code></a>
+                <a href="#file-android-stage7-app-src-main-cpp-SdlGpuWorldRenderer-cpp"><code>ProbeRenderer.cpp</code> · Android</a>
+            </div>
+            <ul class="stage-edges">
+                <li class="stage-edge"><span class="stage-arrow" aria-label="이름 변경">→</span><div><a href="#file-src-ClothSimulation-cpp"><code>ClothSimulation.cpp</code></a><p><code>StageFourMotion.cpp</code>에서 이어진 CPU 정점 제약과 천 변형 · <code>6880c30</code></p></div></li>
+                <li class="stage-edge"><span class="stage-arrow" aria-label="기능 통합">⇢</span><div><a href="#file-src-PlayerVisualMotion-cpp"><code>PlayerVisualMotion.cpp</code></a><p>Windows와 Android에 있던 자세 샘플링·보간과 Cloth 연동을 공용화 · <code>6880c30</code></p></div></li>
+                <li class="stage-edge"><span class="stage-arrow" aria-label="이름 변경">→</span><div><a href="#file-android-stage7-app-src-main-cpp-SdlGpuWorldRenderer-cpp"><code>SdlGpuWorldRenderer.cpp</code></a><p><code>ProbeRenderer.cpp</code>에서 이어진 Android SDL GPU 렌더링 · <code>6880c30</code></p></div></li>
+            </ul>
+        </article>
+        <article class="stage-map">
+            <div class="stage-origin">
+                <h3>물리 백엔드와 월드 정의</h3>
+                <a href="#file-src-PhysXWorld-cpp"><code>StageTwoPhysics.cpp</code></a>
+                <a href="#file-src-JoltWorld-cpp"><code>StageTwoJoltPhysics.cpp</code></a>
+                <a href="#file-src-PhysicsWorld-h"><code>StageTwoPhysics.h</code></a>
+            </div>
+            <ul class="stage-edges">
+                <li class="stage-edge"><span class="stage-arrow" aria-label="이름 변경">→</span><div><a href="#file-src-PhysXWorld-cpp"><code>PhysXWorld.cpp</code></a> · <a href="#file-src-JoltWorld-cpp"><code>JoltWorld.cpp</code></a><p>각 엔진의 충돌·접촉과 월드 갱신 · <code>6880c30</code></p></div></li>
+                <li class="stage-edge"><span class="stage-arrow" aria-label="이름 변경">→</span><div><a href="#file-src-PhysicsWorld-h"><code>PhysicsWorld.h</code></a><p><code>StageTwoPhysics.h</code>에서 이어진 엔진 교체 경계와 공용 API · <code>6880c30</code></p></div></li>
+                <li class="stage-edge"><span class="stage-arrow" aria-label="기능 통합">⇢</span><div><a href="#file-src-WorldDefinition-cpp"><code>WorldDefinition.cpp</code></a><p>PhysX·Jolt의 소환기 정의와 액체 흐름 해석을 <code>MapMachine</code>·<code>ReadFluidFlow()</code>로 공용화 · <code>6880c30</code></p></div></li>
+            </ul>
+        </article>
+    </div>
+    <h3 class="stage-renames-title">Git이 탐지한 Stage 파일 이름 변경 전체</h3>
+    <p class="stage-renames-note">분석에 포함된 <code>Stage*</code> 원본 파일의 이름 변경을 영역별로 펼쳐 볼 수 있습니다. 유사도는 각 커밋에서 Git이 비교한 파일 내용의 일치 정도입니다.</p>
+    <div id="stage-rename-groups"></div>
+    <noscript><p class="note">전체 이름 변경 목록과 diff를 보려면 JavaScript를 활성화하세요.</p></noscript>
+    <p class="note"><a href="#file-tests-StageOneRuntimeTest-cpp"><code>StageOneRuntimeTest.cpp</code></a> 삭제 <span class="stage-arrow" aria-label="검증 범위 승계">⇢</span> <a href="#file-tests-RuntimeSessionTest-cpp"><code>RuntimeSessionTest.cpp</code></a> 추가. 시간·입력·런타임 검증을 새 테스트에 이어 담았습니다. <code>6880c30</code></p>
 </section>
 <section id="files">
     <div class="section-top">
@@ -407,6 +531,38 @@ footer { border-top: 1px solid var(--line); padding: 15px 0 24px; color: var(--m
         return link;
     }
 
+    const stageRenameGroups = new Map();
+    for (const file of files) {
+        for (const change of file.events) {
+            if (!change.status.startsWith('R') || !/\/Stage[^/]+$/.test(change.previous)) continue;
+            if (!stageRenameGroups.has(file.area)) stageRenameGroups.set(file.area, []);
+            stageRenameGroups.get(file.area).push({ file, change });
+        }
+    }
+    for (const { id, name } of areas) {
+        const entries = stageRenameGroups.get(id);
+        if (!entries) continue;
+        const group = make('details', undefined, 'stage-rename-group');
+        const renameList = make('ul', undefined, 'stage-rename-list');
+        for (const { file, change } of entries) {
+            const row = make('li', undefined, 'stage-rename');
+            const arrow = make('span', '→', 'stage-arrow');
+            arrow.setAttribute('aria-label', '이름 변경');
+            const target = make('div');
+            const link = localLink(undefined, `#${file.id}`);
+            link.append(pathText(change.current.split('/').at(-1)));
+            link.title = change.current;
+            const before = pathText(change.previous.split('/').at(-1));
+            before.title = change.previous;
+            const similarity = Number(change.status.slice(1));
+            target.append(link, make('small', `${file.description} · ${stages[change.index].to} · ${similarity}%`));
+            row.append(before, arrow, target);
+            renameList.append(row);
+        }
+        group.append(make('summary', `${name} · ${entries.length}개`), renameList);
+        get('stage-rename-groups').append(group);
+    }
+
     function renderDetail() {
         detail.replaceChildren();
         if (!selected) {
@@ -522,6 +678,13 @@ footer { border-top: 1px solid var(--line); padding: 15px 0 24px; color: var(--m
         detail.scrollIntoView({ block: 'start' });
         detail.focus({ preventScroll: true });
     }
+    get('stage-files').addEventListener('click', (event) => {
+        const link = event.target.closest('a[href^="#file-"]');
+        if (link?.hash === location.hash && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+            event.preventDefault();
+            openLink();
+        }
+    });
     window.addEventListener('hashchange', openLink);
     renderList();
     openLink();
