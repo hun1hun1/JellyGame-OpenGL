@@ -9,13 +9,26 @@ struct GraphicsSettings {
 
     static constexpr GraphicsSettings FromValues(int scalePercent, int frameLimit)
     {
-        return {scalePercent == 60 || scalePercent == 100 ? scalePercent : 80, frameLimit == 120 ? 120 : 60};
+        return {scalePercent == 60 || scalePercent == 100 ? scalePercent : 80,
+            frameLimit == 30 || frameLimit == 120 ? frameLimit : 60};
     }
 
-    constexpr int Packed() const { return scalePercent * 1000 + frameLimit; }
+    // Keep the legacy scale/FPS digits and publish all preferences in one atomic update.
+    static constexpr int automaticFlag = 1 << 17;
+
+    constexpr int Packed(bool automatic = false) const
+    {
+        return (scalePercent * 1000 + frameLimit) | (automatic ? automaticFlag : 0);
+    }
+
+    static constexpr bool Automatic(int value)
+    {
+        return (value & automaticFlag) != 0;
+    }
 
     static constexpr GraphicsSettings FromPacked(int value)
     {
+        value &= ~automaticFlag;
         return FromValues(value / 1000, value % 1000);
     }
 };

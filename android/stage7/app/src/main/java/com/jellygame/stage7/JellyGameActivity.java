@@ -3,6 +3,7 @@ package com.jellygame.stage7;
 import android.content.pm.ApplicationInfo;
 import android.graphics.Color;
 import android.graphics.Insets;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
@@ -33,8 +34,7 @@ public final class JellyGameActivity extends SDLActivity {
     private AudioFocusRequest audioRequest;
     private boolean foreground;
     private GraphicsOptions graphicsOptions;
-    private PowerManager powerManager;
-    private final PowerManager.OnThermalStatusChangedListener thermalListener = JellyGameActivity::updateThermalStatus;
+    private Runnable removeThermalListener;
     private int effectiveFrameRate;
     private TextView profilerText;
     private boolean profilerVisible;
@@ -51,11 +51,32 @@ public final class JellyGameActivity extends SDLActivity {
     private static native void updateAudioFocus(boolean hasFocus);
     private static native void updateHudInsets(int width, int height, int left, int top, int right, int bottom);
     private static native void enqueueBack();
-    private static native void updateGraphicsSettings(int scalePercent, int frameLimit);
+    private static native void updateGraphicsSettings(int scalePercent, int frameLimit, boolean automatic);
     private static native void updateThermalStatus(int status);
     private static native boolean isProfilerAvailable();
     private static native void setProfilerEnabled(boolean enabled);
     private static native String readProfilerSnapshot();
+
+    // The listener type itself was introduced in API 29. Keep it out of the Activity's fields.
+    private static final class ThermalApi29 {
+        static Runnable register(JellyGameActivity activity) {
+            PowerManager powerManager = activity.getSystemService(PowerManager.class);
+            if (powerManager == null) {
+                return null;
+            }
+            PowerManager.OnThermalStatusChangedListener listener = JellyGameActivity::updateThermalStatus;
+            updateThermalStatus(powerManager.getCurrentThermalStatus());
+            powerManager.addThermalStatusListener(activity.getMainExecutor(), listener);
+            return () -> powerManager.removeThermalStatusListener(listener);
+        }
+    }
+
+    private static final class InsetsApi30 {
+        static Rect systemBars(WindowInsets insets) {
+            Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
+            return new Rect(bars.left, bars.top, bars.right, bars.bottom);
+        }
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -79,10 +100,8 @@ public final class JellyGameActivity extends SDLActivity {
             addProfilerOverlay();
         }
         graphicsOptions = new GraphicsOptions(this, this::applyGraphicsSettings);
-        powerManager = getSystemService(PowerManager.class);
-        if (powerManager != null) {
-            updateThermalStatus(powerManager.getCurrentThermalStatus());
-            powerManager.addThermalStatusListener(getMainExecutor(), thermalListener);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            removeThermalListener = ThermalApi29.register(this);
         }
         applyGraphicsSettings();
         mSurface.getHolder().addCallback(new SurfaceHolder.Callback() {
@@ -129,7 +148,7 @@ public final class JellyGameActivity extends SDLActivity {
         }
         graphicsOptions.setSupports120(supports120);
         int frameLimit = graphicsOptions.frameLimit();
-        updateGraphicsSettings(graphicsOptions.scalePercent(), frameLimit);
+        updateGraphicsSettings(graphicsOptions.scalePercent(), frameLimit, graphicsOptions.automatic());
         requestFrameRate(effectiveFrameRate > 0 ? Math.min(frameLimit, effectiveFrameRate) : frameLimit);
     }
 
@@ -199,17 +218,18 @@ public final class JellyGameActivity extends SDLActivity {
         if (insets == null || view.getWidth() <= 0 || view.getHeight() <= 0) {
             return;
         }
-        Insets bars;
+        Rect bars;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            bars = insets.getInsets(WindowInsets.Type.systemBars());
+            bars = InsetsApi30.systemBars(insets);
         } else {
-            Insets legacy = insets.getSystemWindowInsets();
             int visibility = view.getSystemUiVisibility();
             boolean hideNavigation = (visibility & View.SYSTEM_UI_FLAG_HIDE_NAVIGATION) != 0;
             boolean hideStatus = (visibility & View.SYSTEM_UI_FLAG_FULLSCREEN) != 0 ||
                 (getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_FULLSCREEN) != 0;
-            bars = Insets.of(hideNavigation ? 0 : legacy.left, hideStatus ? 0 : legacy.top,
-                hideNavigation ? 0 : legacy.right, hideNavigation ? 0 : legacy.bottom);
+            bars = new Rect(hideNavigation ? 0 : insets.getSystemWindowInsetLeft(),
+                hideStatus ? 0 : insets.getSystemWindowInsetTop(),
+                hideNavigation ? 0 : insets.getSystemWindowInsetRight(),
+                hideNavigation ? 0 : insets.getSystemWindowInsetBottom());
         }
         DisplayCutout cutout = insets.getDisplayCutout();
         int left = Math.max(bars.left, cutout == null ? 0 : cutout.getSafeInsetLeft());
@@ -288,8 +308,8 @@ public final class JellyGameActivity extends SDLActivity {
 
     @Override
     protected void onDestroy() {
-        if (powerManager != null) {
-            powerManager.removeThermalStatusListener(thermalListener);
+        if (removeThermalListener != null) {
+            removeThermalListener.run();
         }
         super.onDestroy();
     }

@@ -17,7 +17,7 @@ final class GraphicsOptions {
     private static final int INK = 0xff23304d;
     private static final int ACCENT = 0xff087b8d;
     private static final int[] SCALES = {100, 80, 60};
-    private static final int[] LIMITS = {60, 120};
+    private static final int[] LIMITS = {30, 60, 120};
 
     private final Context context;
     private final SharedPreferences preferences;
@@ -30,6 +30,8 @@ final class GraphicsOptions {
     private final LinearLayout controls;
     private final Button[] quality = new Button[SCALES.length];
     private final Button[] frameRate = new Button[LIMITS.length];
+    private final Button[] adjustment = new Button[2];
+    private boolean automatic;
     private int scale;
     private int limit;
     private boolean supports120;
@@ -42,7 +44,9 @@ final class GraphicsOptions {
         preferences = activity.getSharedPreferences("graphics", Context.MODE_PRIVATE);
         int savedScale = preferences.getInt("scale", 80);
         scale = savedScale == 60 || savedScale == 100 ? savedScale : 80;
-        limit = preferences.getInt("frame_limit", 60) == 120 ? 120 : 60;
+        int savedLimit = preferences.getInt("frame_limit", 60);
+        limit = savedLimit == 30 || savedLimit == 120 ? savedLimit : 60;
+        automatic = preferences.getBoolean("automatic_adjustment", false);
 
         openButton = button("그래픽");
         paint(openButton, true);
@@ -82,8 +86,12 @@ final class GraphicsOptions {
             scale = SCALES[index];
             save();
         });
-        addChoices("최대 프레임", new String[]{"60 FPS", "120 FPS"}, frameRate, index -> {
+        addChoices("최대 프레임", new String[]{"30 FPS", "60 FPS", "120 FPS"}, frameRate, index -> {
             limit = LIMITS[index];
+            save();
+        });
+        addChoices("자동 성능 조절", new String[]{"끄기", "켜기"}, adjustment, index -> {
+            automatic = index == 1;
             save();
         });
         panel.addView(controls);
@@ -95,7 +103,10 @@ final class GraphicsOptions {
     private interface ChoiceListener { void select(int index); }
 
     private void addChoices(String name, String[] labels, Button[] buttons, ChoiceListener onSelect) {
-        controls.addView(label(name, Gravity.CENTER_VERTICAL), new LinearLayout.LayoutParams(-1, 0, 0.65f));
+        TextView heading = label(name, Gravity.CENTER_VERTICAL);
+        heading.setTextSize(15);
+        heading.setIncludeFontPadding(false);
+        controls.addView(heading, new LinearLayout.LayoutParams(-1, 0, 0.6f));
         LinearLayout row = new LinearLayout(context);
         row.setOrientation(LinearLayout.HORIZONTAL);
         for (int index = 0; index < labels.length; ++index) {
@@ -110,7 +121,8 @@ final class GraphicsOptions {
     }
 
     int scalePercent() { return scale; }
-    int frameLimit() { return supports120 ? limit : 60; }
+    int frameLimit() { return limit == 120 && !supports120 ? 60 : limit; }
+    boolean automatic() { return automatic; }
 
     void setSupports120(boolean supports120) {
         this.supports120 = supports120;
@@ -160,17 +172,20 @@ final class GraphicsOptions {
     }
 
     private void save() {
-        preferences.edit().putInt("scale", scale).putInt("frame_limit", limit).apply();
+        preferences.edit().putInt("scale", scale).putInt("frame_limit", limit)
+            .putBoolean("automatic_adjustment", automatic).apply();
         syncChoices();
         apply.run();
     }
 
     private void syncChoices() {
-        frameRate[1].setEnabled(supports120);
+        paint(adjustment[0], !automatic);
+        paint(adjustment[1], automatic);
         for (int index = 0; index < quality.length; ++index) {
             paint(quality[index], scale == SCALES[index]);
         }
         for (int index = 0; index < frameRate.length; ++index) {
+            frameRate[index].setEnabled(LIMITS[index] != 120 || supports120);
             paint(frameRate[index], frameLimit() == LIMITS[index]);
         }
     }
@@ -185,7 +200,7 @@ final class GraphicsOptions {
     private void layoutPanel() {
         int w = overlay.getWidth() - overlay.getPaddingLeft() - overlay.getPaddingRight();
         int h = overlay.getHeight() - overlay.getPaddingTop() - overlay.getPaddingBottom();
-        int size = Math.min(dp(300), Math.round(Math.min(w, h) * 0.72f));
+        int size = Math.min(dp(360), Math.round(Math.min(w, h) * 0.94f));
         if (size <= 0 || panelSize == size) {
             return;
         }
@@ -193,7 +208,7 @@ final class GraphicsOptions {
         panel.setLayoutParams(new FrameLayout.LayoutParams(size, size, Gravity.CENTER));
         title.setLayoutParams(box(.25f, 0, .5f, .20f));
         closeButton.setLayoutParams(box(.79f, .09f, .17f, .16f));
-        controls.setLayoutParams(box(.13f, .28f, .74f, .60f));
+        controls.setLayoutParams(box(.12f, .25f, .76f, .64f));
     }
 
     private FrameLayout.LayoutParams box(float x, float y, float w, float h) {

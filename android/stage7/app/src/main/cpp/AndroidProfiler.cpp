@@ -3,6 +3,7 @@
 #include <jni.h>
 
 #if JELLYGAME_DEBUG_PROFILER
+#include <SDL3/SDL_log.h>
 #include <SDL3/SDL_timer.h>
 
 #include <atomic>
@@ -207,6 +208,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_jellygame_stage7_JellyGameActivity_se
 {
 #if JELLYGAME_DEBUG_PROFILER
     requested.store(enabled == JNI_TRUE, std::memory_order_relaxed);
+    SDL_Log("STAGE10 profiler enabled=%d", enabled == JNI_TRUE);
 #endif
 }
 

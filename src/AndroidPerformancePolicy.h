@@ -7,8 +7,9 @@ class AndroidPerformancePolicy {
 public:
     GraphicsSettings Applied() const { return applied; }
 
-    void SetPreference(GraphicsSettings settings)
+    void SetPreference(GraphicsSettings settings, bool automaticAdjustment = false)
     {
+        automatic = automaticAdjustment;
         preferred = settings;
         applied = settings;
         ResetMeasurements();
@@ -16,7 +17,7 @@ public:
 
     void ApplyThermalStatus(int thermalStatus)
     {
-        if (thermalStatus >= severeThermalStatus) {
+        if (automatic && thermalStatus >= severeThermalStatus) {
             applied = {60, 30};
             ResetMeasurements();
         }
@@ -24,6 +25,9 @@ public:
 
     void ObserveFrame(double seconds, int thermalStatus)
     {
+        if (!automatic) {
+            return;
+        }
         if (thermalStatus >= severeThermalStatus || seconds <= 0 || seconds > 0.25) {
             ResetMeasurements();
             return;
@@ -72,7 +76,7 @@ private:
 
     void RestoreQuality()
     {
-        if (applied.frameLimit == 30) {
+        if (applied.frameLimit == 30 && preferred.frameLimit > 30) {
             applied.frameLimit = 60;
         } else if (applied.scalePercent < preferred.scalePercent) {
             applied.scalePercent += 20;
@@ -87,6 +91,7 @@ private:
     static constexpr double sampleWindowSeconds = 2;
     static constexpr double recoverySeconds = 12;
     GraphicsSettings preferred, applied;
+    bool automatic = false;
     double windowSeconds = 0, stableSeconds = 0;
     int frames = 0;
 };

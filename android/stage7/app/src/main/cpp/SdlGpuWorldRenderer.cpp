@@ -386,7 +386,27 @@ public:
         content = exportedContent;
         {
             const ProfileScope profile(ProfilePhase::GraphicsDevice);
+#if JELLYGAME_S8_VULKAN_TRIAL
+            const auto properties = SDL_CreateProperties();
+            Require(properties != 0, "Create Vulkan device properties");
+            // The S8 Mali-G71 driver lacks these features. The renderer clips depth
+            // and uses ordinary samplers and shaders without clip distances.
+            const bool configured =
+                SDL_SetStringProperty(properties, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, "vulkan") &&
+                SDL_SetBooleanProperty(properties, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, true) &&
+                SDL_SetBooleanProperty(properties, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, false) &&
+                SDL_SetBooleanProperty(properties, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_DEPTH_CLAMPING_BOOLEAN, false) &&
+                SDL_SetBooleanProperty(properties, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_CLIP_DISTANCE_BOOLEAN, false) &&
+                SDL_SetBooleanProperty(properties, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_ANISOTROPY_BOOLEAN, false);
+            if (configured) {
+                device = SDL_CreateGPUDeviceWithProperties(properties);
+            }
+            SDL_DestroyProperties(properties);
+            Require(configured, "Set Vulkan 1.0 trial properties");
+            SDL_Log("STAGE10 Vulkan 1.0 trial depthClamp=0 clipDistance=0 anisotropy=0");
+#else
             device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, false, "vulkan");
+#endif
             Require(device != nullptr, "Vulkan device");
             window = targetWindow;
             ClaimPresentationSurface();

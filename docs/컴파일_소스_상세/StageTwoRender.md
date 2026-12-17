@@ -58,7 +58,7 @@
 | `Hud::DrawGeometry()` | 입력 인덱스 전체를 서브메시 하나로 지정한 뒤 임시 `MeshBuffer`를 생성하고, 재질과 모드를 적용하여 그립니다. [구현](https://github.com/hun1hun1/JellyGame-OpenGL/blob/fe3ab92dce4c053684bef62ede1f8d41fa8c537a/src/StageTwoRender.cpp#L368) |
 | `Keyboard` | `previous`에 GLFW 키별 직전 눌림 상태를 보관합니다. [정의](https://github.com/hun1hun1/JellyGame-OpenGL/blob/fe3ab92dce4c053684bef62ede1f8d41fa8c537a/src/StageTwoRender.cpp#L381) |
 | `Keyboard::Press()` | 현재 키 상태를 이전 값과 비교해 새로 눌린 프레임에만 `true`를 반환합니다. 조회 후 해당 키의 이전 값을 갱신합니다. [구현](https://github.com/hun1hun1/JellyGame-OpenGL/blob/fe3ab92dce4c053684bef62ede1f8d41fa8c537a/src/StageTwoRender.cpp#L384) |
-| `Keyboard::Read()` | WASD와 방향키의 연속 상태로 이동 축을 만들고, Space·P·O·R 및 1~5 키의 눌림 전이로 점프·정지·디버그 명령을 구성합니다. [구현](https://github.com/hun1hun1/JellyGame-OpenGL/blob/fe3ab92dce4c053684bef62ede1f8d41fa8c537a/src/StageTwoRender.cpp#L392) |
+| `Keyboard::Read()` | WASD와 방향키의 연속 상태로 이동 축을 만들고, Space·P·O·R 및 1–5 키의 눌림 전이로 점프·정지·디버그 명령을 구성합니다. [구현](https://github.com/hun1hun1/JellyGame-OpenGL/blob/fe3ab92dce4c053684bef62ede1f8d41fa8c537a/src/StageTwoRender.cpp#L392) |
 | `Keyboard::Read()`의 `held` 람다 | 같은 방향에 대응하는 두 키 중 하나라도 눌렸는지 반환합니다. [구현](https://github.com/hun1hun1/JellyGame-OpenGL/blob/fe3ab92dce4c053684bef62ede1f8d41fa8c537a/src/StageTwoRender.cpp#L394) |
 
 ## `RenderPlay()`의 실행 순서

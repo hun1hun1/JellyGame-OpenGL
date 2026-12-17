@@ -38,7 +38,7 @@
 
 | 함수 또는 메서드 | 입력·출력과 역할 |
 | --- | --- |
-| [`Saturate()`](https://github.com/hun1hun1/JellyGame-OpenGL/blob/fe3ab92dce4c053684bef62ede1f8d41fa8c537a/src/StageTwoRules.cpp#L12) | RGB 정수 벡터의 각 채널을 0~255로 제한하는 내부 함수입니다. |
+| [`Saturate()`](https://github.com/hun1hun1/JellyGame-OpenGL/blob/fe3ab92dce4c053684bef62ede1f8d41fa8c537a/src/StageTwoRules.cpp#L12) | RGB 정수 벡터의 각 채널을 0–255로 제한하는 내부 함수입니다. |
 | [`Tween::Advance()`](https://github.com/hun1hun1/JellyGame-OpenGL/blob/fe3ab92dce4c053684bef62ede1f8d41fa8c537a/src/StageTwoRules.cpp#L18) | 이번 시간만큼 경과를 늘리고 지정 길이를 넘지 않도록 제한합니다. 진행률에 따라 시작과 끝 사이의 선형 보간값을 돌려주며, 끝에 도달하면 `active`를 끕니다. |
 | [`Session()`](https://github.com/hun1hun1/JellyGame-OpenGL/blob/fe3ab92dce4c053684bef62ede1f8d41fa8c537a/src/StageTwoRules.cpp#L26) | 규칙·수신자를 소유하고 주어진 시드로 `Restart()`를 호출합니다. |
 | [`Restart()`](https://github.com/hun1hun1/JellyGame-OpenGL/blob/fe3ab92dce4c053684bef62ede1f8d41fa8c537a/src/StageTwoRules.cpp#L32) | 시드를 사용해 목표 색 6종과 Lv.4·Lv.5 중 하나를 추첨합니다. 선택적 `Goal`이 있으면 이를 사용합니다. 점수·성장·타이머·색·모델·카메라 값을 초기화하고 저울 접촉, 대기열과 보간을 비운 뒤 `SessionStarted`를 보냅니다. |

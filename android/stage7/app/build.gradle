@@ -11,7 +11,9 @@ def contentDir = providers.gradleProperty('stage7Content').map { rootProject.fil
 def ndkRelease = providers.gradleProperty('stage7Ndk').getOrElse('30.0.16248370')
 def cmakeRelease = providers.gradleProperty('stage7CMake').getOrElse('4.1.2')
 def nativeBuildDir = providers.gradleProperty('stage7NativeBuildDir')
-def nativeAbis = providers.gradleProperty('stage7Abis').getOrElse('x86_64,arm64-v8a').split(',')
+def s8VulkanTrial = providers.gradleProperty('stage7S8VulkanTrial').map { it.toBoolean() }.getOrElse(false)
+def nativeAbis = providers.gradleProperty('stage7Abis')
+    .getOrElse(s8VulkanTrial ? 'arm64-v8a' : 'x86_64,arm64-v8a').split(',')
 if (nativeBuildDir.present) {
     layout.buildDirectory.set(new File(rootProject.file(nativeBuildDir.get()), 'app'))
 }
@@ -25,8 +27,9 @@ android {
     ndkVersion ndkRelease
 
     defaultConfig {
-        applicationId 'com.jellygame.stage7'
-        minSdk 29
+        applicationId s8VulkanTrial ? 'com.jellygame.stage7.s8trial' : 'com.jellygame.stage7'
+        minSdk s8VulkanTrial ? 28 : 29
+        manifestPlaceholders = [vulkanVersion: s8VulkanTrial ? '0x00400000' : '0x00401000']
         targetSdk 36
         versionCode 1
         versionName '0.1'
@@ -37,6 +40,7 @@ android {
         externalNativeBuild {
             cmake {
                 arguments "-DSTAGE7_DEPENDENCIES=${dependenciesDir.canonicalPath}"
+                arguments "-DJELLYGAME_S8_VULKAN_TRIAL=${s8VulkanTrial ? 'ON' : 'OFF'}"
             }
         }
     }
@@ -107,6 +111,7 @@ tasks.register('prepareStage7Assets') {
     def shaderFiles = fileTree(shaderDir) { include '*.vert', '*.frag' }
     inputs.files(shaderFiles)
     inputs.file(glslc)
+    inputs.property('s8VulkanTrial', s8VulkanTrial)
     inputs.dir(contentDir)
     outputs.dir(generatedAssets)
 
@@ -147,8 +152,12 @@ tasks.register('prepareStage7Assets') {
         def shaderOutput = new File(outputDir, 'shaders')
         shaderOutput.mkdirs()
         shaderFiles.each { source ->
-            def process = new ProcessBuilder(glslc.get().absolutePath, source.absolutePath, '-o',
-                new File(shaderOutput, "${source.name}.spv").absolutePath).inheritIO().start()
+            def command = [glslc.get().absolutePath, source.absolutePath, '-o',
+                new File(shaderOutput, "${source.name}.spv").absolutePath]
+            if (s8VulkanTrial) {
+                command.add('--target-env=vulkan1.0')
+            }
+            def process = new ProcessBuilder(command).inheritIO().start()
             if (process.waitFor() != 0) {
                 throw new GradleException("glslc failed for ${source.name}")
             }

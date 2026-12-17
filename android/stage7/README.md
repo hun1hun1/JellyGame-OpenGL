@@ -62,9 +62,32 @@ $androidOutput = 'C:\temp\JellyGame-android'
 
 ## 그래픽 옵션
 
-메인 메뉴의 옵션 또는 게임 중 설정에서 **그래픽**을 열 수 있습니다. 품질 상·중·하는 메인 3D 렌더링 해상도의 100%·80%·60%를 선택합니다. HUD와 글자는 화면 해상도로 그립니다. 최대 프레임은 60 FPS가 기본이며, 120 Hz 모드를 지원하는 화면에서 120 FPS를 선택할 수 있습니다. 선택은 앱 재실행 후에도 유지됩니다. 실행 중 지속 부하나 열 상태에 따라 적용 해상도나 프레임 제한이 낮아질 수 있으며, 30 FPS 적용 시 게임 업데이트를 두 번으로 나눕니다. [성능 정책](../../docs/컴파일_소스_상세/src/AndroidPerformancePolicy.h.md) · [30·60 FPS 판정 검사](../../docs/컴파일_소스_상세/tests/PlaybackCadenceTest.cpp.md)
+메인 메뉴의 옵션 또는 게임 중 설정에서 **그래픽**을 엽니다. 기본값은 **중 80% · 60 FPS · 자동 성능 조절 끄기**입니다. 설정을 변경하면 즉시 적용하고 앱을 다시 실행할 때 복원합니다.
+
+- **그래픽 품질**은 월드 해상도 100·80·60%를 선택합니다. HUD와 글자는 화면 해상도를 유지합니다.
+- **최대 프레임**은 30·60 FPS와 지원 화면의 120 FPS 중 선택합니다. 30 FPS에서는 게임 갱신을 두 번으로 나눕니다.
+- **자동 성능 조절**을 켜면 발열이나 지속적인 부하에 따라 화질과 FPS를 낮추고 안정되면 선택한 상한까지 복구합니다. 끄면 사용자 설정으로 돌아갑니다. OS의 열 보호와 실제 표시율은 별개입니다. [성능 정책](../../src/AndroidPerformancePolicy.h) · [판정 검사](../../tests/PlaybackCadenceTest.cpp)
+
+[Android 9·OpenGL ES 시험 APK](../../docs/모바일_발열_해소_계획.md#작업-순서)는 개발 예정입니다.
+
+## Galaxy S8 Vulkan 시험 APK
+
+`-Pstage7S8VulkanTrial=true`를 지정하면 Galaxy S8 검증용 APK를 만듭니다. Profiling 빌드의 앱 ID는 `com.jellygame.stage7.s8trial.profile`입니다. 이 구성은 API 28·ARM64·Vulkan 1.0으로 빌드하며, S8 Mali-G71에서 미지원인 depth clamp·shader clip distance·sampler anisotropy 요청을 끕니다.
+
+위의 SDK·Gradle 환경 변수를 설정한 뒤 저장소 루트에서 실행합니다.
+
+```powershell
+$s8Output = Join-Path $PWD 'build/profiling/s8-vulkan-trial'
+& '.\build\stage7\gradle-9.6.0\bin\gradle.bat' -p android/stage7 :app:assembleProfiling `
+    '-Pstage7S8VulkanTrial=true' '-Pstage7Abis=arm64-v8a' `
+    "-Pstage7NativeBuildDir=$s8Output" '-Pandroid.overridePathCheck=true'
+```
+
+출력 경로는 `$s8Output/app/outputs/apk/profiling/app-profiling.apk`입니다. Android 9에는 앱의 열 상태 리스너와 `ATrace_setCounter`가 없어 해당 정보는 미지원으로 기록합니다. [S8 호환성 조사와 실기기 기록](../../docs/S8_실기기_호환성_조사.md)
 
 ## Android 프레임 프로파일러
+
+아래는 현행 Vulkan APK의 단기 진단 방법입니다. [S8·S22 비교 계측 절차](../../docs/모바일_비교_계측_계획.md)에 따른 장시간 시험은 자동 조절 OFF를 확인할 수 있는 빌드에서 진행합니다. 상세 PERF와 Unity Profiler를 끄고 실제 표시율·설정·열 상태를 별도로 수집합니다. [S22 Lv.1 2회차](../../S22_기준_계측과_성장_검증_기록.md#12월-16일-s22-lv1-시작-위치-20분-비교-2회차) · [S22 자연 성장 3회 종합](../../S22_기준_계측과_성장_검증_기록.md#s22-lv2-자연-성장-13회차-종합) · [열 상태와 레벨별 재분석](../../S22_기준_계측과_성장_검증_기록.md#12월-17일-자연-성장-로그-재분석) · [프레임 페이싱과 패스별 계측](../../모바일_비교_계측_계획.md#s22-vulkan-후속-병목-계측) · [S8 Vulkan 단기 결과](../../docs/S8_실기기_호환성_조사.md#12월-14일과-15일-s8-vulkan-단기-계측)
 
 Debug와 Profiling APK에서 화면 하단 중앙의 **PERF**를 누르면 최근 게임 프레임 최대 240개의 FPS, 평균·P95·최대 프레임 시간, 33.3ms 초과 프레임 수, 게임 갱신·렌더링의 CPU 경과 시간, 스왑체인 이미지 대기, 프레임당 고정 갱신 횟수를 표시합니다. 스왑체인 이미지 대기는 CPU 스레드에서 측정합니다. 로딩 시간은 타이틀·플레이 화면의 첫 프레임 제출까지입니다.
 

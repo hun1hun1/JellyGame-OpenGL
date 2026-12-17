@@ -271,6 +271,19 @@ void CheckMobileGraphics()
 
     StageTen::AndroidPerformancePolicy policy;
     policy.SetPreference(high);
+    policy.ApplyThermalStatus(3);
+    for (int frame = 0; frame < 360; ++frame) {
+        policy.ObserveFrame(1.0 / 30, 0);
+    }
+    Require(policy.Applied().Packed() == high.Packed(),
+        "Automatic adjustment must be off by default for both heat and load.");
+    policy.SetPreference(high, true);
+    policy.ApplyThermalStatus(3);
+    Require(policy.Applied().Packed() == GraphicsSettings{60, 30}.Packed(),
+        "Severe heat must apply the fallback when enabled.");
+    policy.SetPreference(high, false);
+    Require(policy.Applied().Packed() == high.Packed(), "Turning adjustment off must restore the preference.");
+    policy.SetPreference(high, true);
     for (int frame = 0; frame < 125; ++frame) {
         policy.ObserveFrame(1.0 / 60, 0);
     }
@@ -281,8 +294,6 @@ void CheckMobileGraphics()
     }
     Require(policy.Applied().Packed() == GraphicsSettings{60, 30}.Packed(),
         "The Android fallback should try lower quality at 60 FPS before adopting the 30 FPS cap.");
-    Require(GraphicsSettings::FromValues(100, 30).frameLimit == 60,
-        "The temporary 30 FPS cap must not become a saved choice.");
     policy.ApplyThermalStatus(3);
     for (int frame = 0; frame < 480; ++frame) {
         policy.ObserveFrame(1.0 / 30, 2);
@@ -293,6 +304,17 @@ void CheckMobileGraphics()
     }
     Require(policy.Applied().Packed() == GraphicsSettings{60, 60}.Packed(),
         "Recovery should resume 60 FPS at the lowest quality first.");
+    const auto manual = GraphicsSettings::FromValues(100, 30);
+    Require(manual.Packed() == 100030 && GraphicsSettings::FromPacked(manual.Packed(true)).frameLimit == 30 &&
+        GraphicsSettings::Automatic(manual.Packed(true)) && !GraphicsSettings::Automatic(manual.Packed()),
+        "Manual 30 FPS and automatic adjustment must transfer independently.");
+    policy.SetPreference(manual, true);
+    policy.ApplyThermalStatus(3);
+    for (int frame = 0; frame < 1200; ++frame) {
+        policy.ObserveFrame(1.0 / 30, 0);
+        Require(policy.Applied().frameLimit == 30, "Recovery must respect a manual 30 FPS cap.");
+    }
+    Require(policy.Applied().scalePercent == 100, "Manual 30 FPS must still recover quality.");
     limiter.BeginFrame(100'000'000, GraphicsSettings{60, 30});
     Require(limiter.Remaining(100'000'000) == 33'333'334, "The fallback must actually pace at 30 FPS.");
 }

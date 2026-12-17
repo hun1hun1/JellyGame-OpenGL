@@ -149,9 +149,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_jellygame_stage7_JellyGameActivity_en
 }
 
 extern "C" JNIEXPORT void JNICALL Java_com_jellygame_stage7_JellyGameActivity_updateGraphicsSettings(
-    JNIEnv*, jclass, jint scalePercent, jint frameLimit)
+    JNIEnv*, jclass, jint scalePercent, jint frameLimit, jboolean automatic)
 {
-    platformGraphics.store(StageTen::GraphicsSettings::FromValues(scalePercent, frameLimit).Packed());
+    platformGraphics.store(StageTen::GraphicsSettings::FromValues(scalePercent, frameLimit).Packed(automatic == JNI_TRUE));
 }
 
 extern "C" JNIEXPORT void JNICALL Java_com_jellygame_stage7_JellyGameActivity_updateThermalStatus(
@@ -209,7 +209,9 @@ int main(int, char**)
                 }
             }
             if (event.substr(0, 3) == "Ui." || event == "SessionStarted" || event == "SuccessResult" ||
-                event == "FailureResult" || event == "Jump" || event == "Paused" || event == "Resumed") {
+                event == "FailureResult" || event == "FailureAnimationStarted" || event == "JellyAbsorbed" ||
+                event == "GrowthStarted" || event == "GrowthFinished" || event == "ShrinkStarted" ||
+                event == "ShrinkFinished" || event == "Jump" || event == "Paused" || event == "Resumed") {
                 SDL_Log("STAGE10 event %.*s value=%zu", static_cast<int>(event.size()), event.data(), value);
             }
         };
@@ -386,22 +388,25 @@ int main(int, char**)
 
         while (running && !lifecycle.terminating.load()) {
             const auto graphics = platformGraphics.load();
-            if (graphics != preferredGraphics) {
-                performance.SetPreference(StageTen::GraphicsSettings::FromPacked(graphics));
+            const bool preferenceChanged = graphics != preferredGraphics;
+            const bool automatic = StageTen::GraphicsSettings::Automatic(graphics);
+            if (preferenceChanged) {
+                performance.SetPreference(StageTen::GraphicsSettings::FromPacked(graphics), automatic);
                 profileScale.reset();
                 preferredGraphics = graphics;
             }
             const auto thermalStatus = platformThermalStatus.load();
             performance.ApplyThermalStatus(thermalStatus);
             const auto settings = performance.Applied();
-            if (settings.Packed() != appliedGraphics || thermalStatus != lastThermalStatus) {
+            if (preferenceChanged || settings.Packed() != appliedGraphics || thermalStatus != lastThermalStatus) {
                 if (settings.Packed() != appliedGraphics) {
                     frameLimiter.Reset();
                     profiler.ResetFrame();
                     appliedGraphics = settings.Packed();
                 }
-                SDL_Log("STAGE10 graphics settings scale=%d fps=%d preferred=%d thermal=%d",
-                    settings.scalePercent, settings.frameLimit, preferredGraphics, thermalStatus);
+                SDL_Log("STAGE10 graphics settings scale=%d fps=%d preferred=%d thermal=%d automatic=%d",
+                    settings.scalePercent, settings.frameLimit, StageTen::GraphicsSettings::FromPacked(graphics).Packed(),
+                    thermalStatus, automatic);
                 lastThermalStatus = thermalStatus;
             }
             if (surfaceFrameRate != settings.frameLimit &&
@@ -540,7 +545,7 @@ int main(int, char**)
                     }
                     if (JELLYGAME_PROFILE_DETAILS && change.key.key == SDLK_F10) {
                         profileScale = profileScale.value_or(settings.scalePercent) == 60 ? 80 : 60;
-#if JELLYGAME_PROFILE_DETAILS
+#if JELLYGAME_PROFILE_DETAILS && __ANDROID_API__ >= 29
                         if (ATrace_isEnabled()) {
                             ATrace_setCounter("world_render_scale_percent", *profileScale);
                         }

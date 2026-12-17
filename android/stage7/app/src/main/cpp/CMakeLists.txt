@@ -34,9 +34,11 @@ add_library(main SHARED AndroidGameClient.cpp AndroidProfiler.cpp TouchGameUi.cp
     "${sharedSource}/WorldReplay.cpp")
 target_compile_features(main PRIVATE cxx_std_17)
 option(JELLYGAME_PROFILE_BUILD "Enable detailed Android performance measurements" OFF)
+option(JELLYGAME_S8_VULKAN_TRIAL "Enable the Galaxy S8 Vulkan 1.0 test configuration" OFF)
 target_compile_definitions(main PRIVATE
     JELLYGAME_DEBUG_PROFILER=$<OR:$<CONFIG:Debug>,$<BOOL:${JELLYGAME_PROFILE_BUILD}>>
-    JELLYGAME_PROFILE_DETAILS=$<BOOL:${JELLYGAME_PROFILE_BUILD}>)
+    JELLYGAME_PROFILE_DETAILS=$<BOOL:${JELLYGAME_PROFILE_BUILD}>
+    JELLYGAME_S8_VULKAN_TRIAL=$<BOOL:${JELLYGAME_S8_VULKAN_TRIAL}>)
 if(JELLYGAME_PROFILE_BUILD)
     target_compile_definitions(JellyGameWorld PRIVATE JELLYGAME_PROFILE_DETAILS=1)
     target_link_libraries(main PRIVATE android)
