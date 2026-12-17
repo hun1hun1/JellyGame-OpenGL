@@ -6,18 +6,72 @@ Unity로 제작한 JellyGame을 C++17로 이식하는 프로젝트입니다. Win
 
 Windows와 Android에서 기본 싱글플레이의 타이틀, 전체 맵, 성공·실패와 재시작이 연결되어 있습니다. 11단계 구현을 Windows Release와 Android 10·17 에뮬레이터에서 검증했고, 갤럭시 S22 ARM64 계측 빌드에서도 화면·조작과 결과·재시작을 확인했습니다. S22의 전체 맵 재생에서는 Windows와 다른 흡수 이벤트와 점수가 재현됐습니다. 저사양 ARM64 실기기 성능 검증과 12단계 배포 검증이 남아 있습니다. 무한 시간·무한 스테이지·멀티플레이어 .io 모드는 확장 계획에 있습니다. [이식 진행 상황](docs/소스_이식_계획.md#현재-진행-상황) · [S22 실기기 검증](docs/11단계_재개_기록.md#2026-12-07-갤럭시-s22-실기기-검증) · [확장 계획](docs/게임_시스템_확장_계획.md)
 
-## VS Code에서 구성 및 빌드
+## 새 PC에서 GitHub 저장소로 빌드하고 실행하기
 
-Visual Studio 2022의 **C++를 사용한 데스크톱 개발**, CMake 및 vcpkg를 설치하고 `VCPKG_ROOT`를 vcpkg 설치 폴더로 설정합니다. VS Code에서 프로젝트 폴더를 열고 CMake Tools 명령 **CMake: Select Configure Preset**에서 **Visual Studio 2022 x64**를, **CMake: Select Build Preset**에서 **Visual Studio 2022 x64 Release**를 선택합니다. PC별 vcpkg 또는 CMake 경로는 Git에서 제외하는 `CMakeUserPresets.json`에서 설정할 수 있습니다.
+기존 PC의 `build` 폴더와 Unity 원본 프로젝트는 필요하지 않습니다. 저장소의 `Simulation.zip`에서 게임 데이터를 한 번 꺼낸 뒤, 원하는 플랫폼의 빌드 절차를 따릅니다. 처음 빌드할 때는 외부 라이브러리를 내려받을 인터넷 연결이 필요합니다.
+
+### 공통 준비
+
+Windows PowerShell에서 Git과 `tar.exe`를 사용합니다. 일부 맵 파일의 경로가 길어지면 Windows에서 파일을 읽지 못할 수 있으므로 `C:\dev`처럼 짧은 영문 경로에서 저장소를 받습니다. 이미 저장소를 받았다면 저장소 루트에서 압축 해제 명령부터 실행합니다.
 
 ```powershell
+git clone https://github.com/hun1hun1/JellyGame-OpenGL.git
+Set-Location .\JellyGame-OpenGL
+```
+
+`Simulation.zip`에는 5단계 당시의 실행 파일과 DLL도 들어 있습니다. 아래 명령은 현재 소스로 빌드한 앱에서 사용할 `content` 폴더만 추출합니다.
+
+```powershell
+$package = '.\build\stage6-20261203\release-package'
+New-Item -ItemType Directory -Force -Path $package | Out-Null
+tar.exe -xf .\Simulation.zip -C $package content/
+Get-ChildItem "$package\content" -Name
+```
+
+`content` 바로 아래에 `play.json`, `presentation.json`, `map-assets.json`과 `data`, `play`, `source`, `ui`, `visual` 폴더가 보이면 준비가 끝납니다. 이후 명령은 모두 저장소 루트에서 실행합니다.
+
+### Windows x64 빌드 및 실행
+
+Visual Studio 2022의 **C++를 사용한 데스크톱 개발**, CMake 3.21 이상, vcpkg를 설치합니다. `cmake`를 실행할 수 있는 PowerShell에서 `VCPKG_ROOT`를 `vcpkg.exe`가 있는 폴더로 지정합니다. 아래 예시 경로는 PC에 맞게 바꿉니다.
+
+```powershell
+$env:VCPKG_ROOT = 'C:\dev\vcpkg'
 cmake --preset vs2022-x64
 cmake --build --preset vs2022-x64-release
+& .\build\vs2022-x64\Release\JellyGameOpenGL.exe --stage5-play '.\build\stage6-20261203\release-package\content'
 ```
+
+타이틀이 표시되면 아무 키를 누르고 메인 메뉴에서 **Start**를 선택합니다. 실행 파일을 더블클릭해 바로 시작하려면 추출한 `content` 폴더를 `build\vs2022-x64\Release\content`로 복사합니다.
+
+게임 창을 열지 않고 맵, UI, 오디오와 게임 진행을 검증하려면 위 실행 명령의 `--stage5-play`를 `--stage5-verify`로 바꿉니다. 검증에 성공하면 종료 코드가 `0`입니다.
+
+### VS Code에서 구성 및 빌드
+
+VS Code에서 프로젝트 폴더를 열고 CMake Tools 명령 **CMake: Select Configure Preset**에서 **Visual Studio 2022 x64**를, **CMake: Select Build Preset**에서 **Visual Studio 2022 x64 Release**를 선택합니다. VS Code를 시작하기 전에 `VCPKG_ROOT`를 설정하거나 Git에서 제외하는 `CMakeUserPresets.json`에 PC별 경로를 지정합니다.
 
 프리셋의 출력 폴더는 `build/vs2022-x64`입니다. `build` 아래에는 Unity 실행용 데이터와 비교 이미지도 들어 있으므로, VS Code에서 전체 `build` 폴더를 지우는 메뉴를 실행하기 전에 대상 경로를 확인합니다.
 
-Windows 기본 구성은 PhysX를 사용합니다. Android와 같은 Jolt 구성은 `JELLYGAME_USE_JOLT=ON`으로 빌드하고, 전체 맵 재생 테스트를 등록하려면 `JELLYGAME_STAGE9_CONTENT`에 `play.json`이 있는 콘텐츠 폴더를 설정합니다. [Jolt 구성과 검증](docs/9단계_검증_기록.md#다시-실행하는-방법)
+Windows 기본 구성은 PhysX를 사용합니다. Windows에서도 Jolt를 사용하려면 `JELLYGAME_USE_JOLT=ON`을 설정하고 `STAGE7_DEPENDENCIES`에 `JoltPhysics-5.7.0`의 상위 폴더를 지정합니다. Android 빌드 스크립트가 이 소스를 내려받은 경우 상위 폴더는 `build/stage7`입니다. 전체 맵 재생 테스트를 등록하려면 `JELLYGAME_STAGE9_CONTENT`에 위에서 추출한 `content` 경로를 지정합니다. [Jolt 구성과 검증](docs/9단계_검증_기록.md#다시-실행하는-방법)
+
+### Android APK 빌드 및 실행
+
+[공통 준비](#공통-준비)만 마치면 Windows 빌드를 건너뛸 수 있습니다. JDK 17과 Android SDK의 Platform 36, Build Tools 36.0.0, Platform Tools, NDK `30.0.16248370`, CMake `4.1.2` 및 Ninja를 준비합니다. `JAVA_HOME`과 `ANDROID_HOME`은 실제 설치 경로로 지정합니다.
+
+```powershell
+$env:JAVA_HOME = 'C:\Program Files\Java\jdk-17'
+$env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
+& .\android\stage7\Build.ps1
+```
+
+`Build.ps1`은 기본 경로에서 추출한 `content`를 읽고 Gradle과 SDL3, Jolt 등 의존성을 `build/stage7`에 내려받습니다. 다른 위치에 추출했다면 `-Content`에 `play.json`이 있는 폴더를 지정합니다.
+
+빌드가 끝나면 Android 10(API 29) 이상과 Vulkan 1.1을 지원하는 기기 또는 에뮬레이터 한 대를 연결해 Debug APK를 설치하고 실행합니다. 실기기에서는 USB 디버깅을 허용합니다.
+
+```powershell
+$adb = "$env:ANDROID_HOME\platform-tools\adb.exe"
+& $adb install -r .\build\stage10\JellyGameAndroidStage10-debug.apk
+& $adb shell am start -n com.jellygame.stage7/.JellyGameActivity
+```
 
 ## Android 앱 빌드와 검증
 
@@ -30,15 +84,15 @@ Android 앱은 API 29 이상과 Vulkan 1.1을 요구하며, 게임 실행용 ARM
 
 [S22 Lv.1 2회차](docs/S22_기준_계측과_성장_검증_기록.md#12월-16일-s22-lv1-시작-위치-20분-비교-2회차) · [자연 성장 3회 종합](docs/S22_기준_계측과_성장_검증_기록.md#s22-lv2-자연-성장-13회차-종합) · [S8 단기 계측](docs/S8_실기기_호환성_조사.md#12월-14일과-15일-s8-vulkan-단기-계측) · [기기별 비교 계측 계획](docs/모바일_비교_계측_계획.md)
 
-루트의 `Simulation.zip`은 5단계 당시의 Windows 산출물입니다. 현재 Windows 빌드는 위 프리셋으로 생성합니다. 11단계 Android 시험 APK와 검증 로그는 시험 환경의 로컬 `build/` 산출물입니다. [11단계 검증 기록과 시험 APK](docs/11단계_재개_기록.md#android-빌드)
+11단계 Android 시험 APK와 검증 로그는 시험 환경의 로컬 `build/` 산출물입니다. [11단계 검증 기록과 시험 APK](docs/11단계_재개_기록.md#android-빌드)
 
 ## 5단계 타이틀과 게임 실행
 
-저장소 루트의 PowerShell에서 실행합니다.
+[공통 준비](#공통-준비)에서 추출한 데이터로 실행합니다. Unity에서 직접 내보낸 경우 `$data`를 `.\build\unity-export\Stage 4 화면`으로 바꿉니다.
 
 ```powershell
 $exe = '.\build\vs2022-x64\Release\JellyGameOpenGL.exe'
-$data = '.\build\unity-export\Stage 4 화면'
+$data = '.\build\stage6-20261203\release-package\content'
 & $exe --stage5-play $data
 ```
 
