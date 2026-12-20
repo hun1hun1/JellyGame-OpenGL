@@ -43,12 +43,19 @@ public:
     void BeginFrame(std::uint64_t now, GraphicsSettings settings)
     {
         const auto framesPerSecond = static_cast<std::uint64_t>(settings.frameLimit);
-        deadline = now + (1'000'000'000 + framesPerSecond - 1) / framesPerSecond;
+        const auto framePeriod = (1'000'000'000 + framesPerSecond - 1) / framesPerSecond;
+        // Carry the scheduled phase across short wake-up delays. Drop it after a missed period.
+        if (period != framePeriod || deadline == 0 || now < deadline || now - deadline >= framePeriod) {
+            deadline = now;
+            period = framePeriod;
+        }
+        deadline += framePeriod;
     }
 
     void Reset() { deadline = 0; }
 
 private:
     std::uint64_t deadline = 0;
+    std::uint64_t period = 0;
 };
 }

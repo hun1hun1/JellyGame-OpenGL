@@ -22,6 +22,7 @@ private:
     struct Edge {
         std::size_t first, second;
         float stiffness;
+        float targetLength = 0;
     };
 
     void ClearMotion();

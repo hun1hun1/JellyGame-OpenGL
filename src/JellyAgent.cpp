@@ -1,6 +1,7 @@
 #include "JellyAgent.h"
 
 #include "GameRandom.h"
+#include "ProfileScope.h"
 #include "UnitySpace.h"
 
 #include <algorithm>
@@ -69,6 +70,7 @@ bool Agent::Bind(const Navigation& navigation, glm::vec3 origin)
 
 NavPath Agent::ChoosePath(const Navigation& navigation, std::mt19937& random)
 {
+    const CpuWorkScope cpuWork("cpu_ai_choose_path");
     if (IsPatrol()) {
         return navigation.FindPath(position, waypoints[cursor.Next(waypoints.size())], areaMask);
     }

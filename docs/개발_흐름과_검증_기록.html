@@ -457,6 +457,17 @@
                     </table>
                     <p class="note">3회차 첫 <code>SEVERE</code> 이후 표시 간격 P95가 25ms를 넘은 10초 구간은 Lv.1에서 22개 중 1개, Lv.2에서 13개 중 12개였습니다. 레벨별 관측 시점과 장면이 달라 열 상태나 시야 변화의 영향만 따로 판단할 수 없습니다. <a href="S22_기준_계측과_성장_검증_기록.md#12월-17일-자연-성장-로그-재분석">구간 수와 집계 방법</a> · <a href="모바일_발열_해소_계획.md#s22-vulkan-발열-및-표시-지연-원인-후보">지속 발열과 표시 지연 조사 순위</a></p>
                     <p class="note">Galaxy S8의 API 28·Vulkan 1.0 시험 APK에서 Lv.2 자연 성장 후 실제 표시율은 30 FPS 상한에서 29.82 FPS, 60 FPS 상한에서 30.24 FPS였습니다. USB 연결 단기 표본이며, S8 비충전 장시간 시험과 GLES 게임 실행은 남아 있습니다. <a href="S8_실기기_호환성_조사.md#12월-14일과-15일-s8-vulkan-단기-계측">S8 상세 기록</a> · <a href="모바일_발열_해소_계획.md">모바일 발열 해소 계획</a></p>
+                    <table>
+                        <caption>12월 19일 Galaxy S22 Vulkan · 최적화 전후 각 20분의 동일 Lv.2 구간</caption>
+                        <thead>
+                            <tr><th scope="col">분석 범위</th><th scope="col">실제 FPS 전 → 후</th><th scope="col">표시 간격 P99 전 → 후</th></tr>
+                        </thead>
+                        <tbody>
+                            <tr><th scope="row">전체 12개 구간</th><td>59.12 → 59.24</td><td>33.47 → 16.75ms</td></tr>
+                            <tr><th scope="row">공통 SEVERE 4개 구간</th><td>59.18 → 58.31</td><td>16.75 → 33.50ms</td></tr>
+                        </tbody>
+                    </table>
+                    <p class="note">Vulkan 80%·60Hz·60 FPS 상한·자동 조절 OFF·비충전으로 동일 체크포인트의 42~75초를 대조했습니다. 포즈·Cloth, 동적 메시 전송, 젤리 AI, Jolt 물리의 비용을 분리하고 Cloth 제약·Jolt 접촉·동적 전송·프레임 제한기·AI 이웃 검사를 변경했습니다. 20분 비교는 한 쌍이며 최적화 후 지연은 마지막 재생에 집중됐습니다. 지연의 원인과 반복 재현 여부는 미확인입니다. <a href="S22_기준_계측과_성장_검증_기록.md#12월-19일-s22-lv2-최적화-전후-검증">단기 최적화와 장시간 비교 상세</a></p>
                 </div>
                 <div class="result">
                     <p><strong>12월 8일 Windows 재검증</strong></p>

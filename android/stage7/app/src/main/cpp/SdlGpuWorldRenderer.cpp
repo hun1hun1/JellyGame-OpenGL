@@ -185,6 +185,24 @@ SDL_GPUTexture* MakeTexture(SDL_GPUDevice* device, SDL_GPUTextureFormat format, 
     return texture;
 }
 
+void WriteUploadBuffer(SDL_GPUDevice* device, SDL_GPUTransferBuffer* transfer, const void* bytes,
+    Uint32 size, bool cycle)
+{
+    auto* mapped = [&] {
+        const CpuWorkScope map("cpu_upload_map", cycle);
+        return SDL_MapGPUTransferBuffer(device, transfer, cycle);
+    }();
+    Require(mapped != nullptr, "Map upload transfer buffer");
+    {
+        const CpuWorkScope copy("cpu_upload_copy", cycle);
+        std::memcpy(mapped, bytes, size);
+    }
+    {
+        const CpuWorkScope unmap("cpu_upload_unmap", cycle);
+        SDL_UnmapGPUTransferBuffer(device, transfer);
+    }
+}
+
 class UploadBatch {
 public:
     explicit UploadBatch(SDL_GPUDevice* device) : device(device) {}
@@ -198,12 +216,13 @@ public:
         }
     }
 
-    void Buffer(SDL_GPUBuffer* buffer, const void* bytes, Uint32 size, bool cycle = false)
+    void Buffer(SDL_GPUBuffer* buffer, const void* bytes, Uint32 size)
     {
+        AddCpuWorkCount(CpuWorkCounter::OtherUploadBytes, size);
         const SDL_GPUTransferBufferLocation data{Transfer(bytes, size), 0};
         const SDL_GPUBufferRegion region{buffer, 0, size};
         auto* pass = SDL_BeginGPUCopyPass(commands);
-        SDL_UploadToGPUBuffer(pass, &data, &region, cycle);
+        SDL_UploadToGPUBuffer(pass, &data, &region, false);
         SDL_EndGPUCopyPass(pass);
     }
 
@@ -211,6 +230,7 @@ public:
         Uint32 layers = 1)
     {
         const Uint32 layerBytes = rowBytes * height;
+        AddCpuWorkCount(CpuWorkCounter::OtherUploadBytes, layerBytes * layers);
         auto* staging = Transfer(bytes, layerBytes * layers);
         auto* pass = SDL_BeginGPUCopyPass(commands);
         for (Uint32 layer = 0; layer < layers; ++layer) {
@@ -225,6 +245,7 @@ public:
     {
         if (auto* buffer = std::exchange(commands, nullptr)) {
             const ProfileScope profile(ProfilePhase::UploadSubmit);
+            const CpuWorkScope submit("cpu_static_upload_submit");
             Require(SDL_SubmitGPUCommandBuffer(buffer), "Submit renderer uploads");
         }
     }
@@ -241,10 +262,7 @@ private:
         auto* transfer = SDL_CreateGPUTransferBuffer(device, &info);
         Require(transfer != nullptr, "Create upload transfer buffer");
         transfers.push_back(transfer);
-        auto* mapped = SDL_MapGPUTransferBuffer(device, transfer, false);
-        Require(mapped != nullptr, "Map upload transfer buffer");
-        std::memcpy(mapped, bytes, size);
-        SDL_UnmapGPUTransferBuffer(device, transfer);
+        WriteUploadBuffer(device, transfer, bytes, size, false);
         return transfer;
     }
 
@@ -364,6 +382,9 @@ public:
         for (auto* buffer : buffers) {
             SDL_ReleaseGPUBuffer(device, buffer);
         }
+        if (playerTransfer) {
+            SDL_ReleaseGPUTransferBuffer(device, playerTransfer);
+        }
         for (const auto& [key, texture] : textures) {
             SDL_ReleaseGPUTexture(device, texture);
         }
@@ -471,6 +492,10 @@ public:
         player = LoadDraw(playerSource, upload);
         auto rest = ReadMesh(playerSource.at("meshFile").get<std::string>(), "player");
         playerMesh = MakeMesh(rest, upload);
+        playerVertexBytes = static_cast<Uint32>(rest.vertices.size() * sizeof(Vertex));
+        const SDL_GPUTransferBufferCreateInfo transferInfo{SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, playerVertexBytes, 0};
+        playerTransfer = SDL_CreateGPUTransferBuffer(device, &transferInfo);
+        Require(playerTransfer != nullptr, "Create player upload transfer buffer");
         playerVisual.emplace(*content, playerSource, *visual);
         childModel = glm::inverse(UnitySpace::MakeTransform(UnitySpace::ConvertVector(Vec3(play.at("spawn"))),
             UnitySpace::ConvertRotation(Rotation(play.at("playerRotation"))),
@@ -529,13 +554,14 @@ public:
             SDL_Log("STAGE10 presentation surface restored");
         }
         UploadBatch upload(device);
+        bool pendingPlayerUpload = false;
         std::vector<Instance> instances;
         std::vector<SDL_GPUTexture*> spriteTextures;
         {
             const ProfileScope profile(ProfilePhase::RenderPrepare);
             if (game) {
                 PrepareWorld();
-                instances = MakeInstances(*game, frameSeconds, upload);
+                instances = MakeInstances(*game, frameSeconds, upload, pendingPlayerUpload);
                 ResizeShadow(worldScalePercent);
             }
             spriteTextures.reserve(sprites.size());
@@ -547,6 +573,20 @@ public:
 
         auto* commands = SDL_AcquireGPUCommandBuffer(device);
         Require(commands != nullptr, "Acquire render commands");
+        if (pendingPlayerUpload) {
+            const CpuWorkScope cpuWork("cpu_dynamic_upload_buffer");
+            const CpuWorkScope encode("cpu_upload_encode");
+            // Record the copy before the shadow and world passes bind this vertex buffer.
+            auto* copy = SDL_BeginGPUCopyPass(commands);
+            if (!copy) {
+                SDL_CancelGPUCommandBuffer(commands);
+                Require(false, "Begin player upload copy pass");
+            }
+            const SDL_GPUTransferBufferLocation source{playerTransfer, 0};
+            const SDL_GPUBufferRegion destination{playerMesh.vertices, 0, playerVertexBytes};
+            SDL_UploadToGPUBuffer(copy, &source, &destination, true);
+            SDL_EndGPUCopyPass(copy);
+        }
         SDL_GPUTexture* swapchain = nullptr;
         Uint32 width = 0, height = 0;
         const double waitStart = swapWaitMs ? ProfileNow() : 0;
@@ -637,6 +677,7 @@ public:
             SaveCapture(commands, width, height);
         } else {
             const ProfileScope profile(ProfilePhase::RenderSubmit);
+            const CpuWorkScope submit("cpu_frame_submit");
             Require(SDL_SubmitGPUCommandBuffer(commands), "Present game frame");
         }
         return true;
@@ -986,7 +1027,8 @@ private:
             glm::translate(glm::mat4(1), -UnitySpace::ConvertVector(Vec3(map->at("arrowOrigin"))));
     }
 
-    std::vector<Instance> MakeInstances(const StageTwo::Game& game, float frameSeconds, UploadBatch& upload)
+    std::vector<Instance> MakeInstances(const StageTwo::Game& game, float frameSeconds, UploadBatch& upload,
+        bool& pendingPlayerUpload)
     {
         const auto step = game.GetFixedSteps();
         if (!worldSeen || step < lastStep) {
@@ -1064,7 +1106,15 @@ private:
         } else {
             const auto& vertices = playerVisual->Update(game.GetPlayer().GetMode(), delta, model, gravity,
                 game.GetSession().IsScaleBlending(), game.IsPaused());
-            upload.Buffer(playerMesh.vertices, vertices.data(), static_cast<Uint32>(vertices.size() * sizeof(Vertex)), true);
+            {
+                const CpuWorkScope cpuWork("cpu_dynamic_upload_buffer");
+                const ProfileScope profile(ProfilePhase::UploadPrepare);
+                Require(vertices.size() * sizeof(Vertex) == playerVertexBytes, "Update player vertex buffer topology");
+                AddCpuWorkCount(CpuWorkCounter::DynamicUploadBytes, playerVertexBytes);
+                // Cycle the staging memory if a queued frame still references it.
+                WriteUploadBuffer(device, playerTransfer, vertices.data(), playerVertexBytes, true);
+            }
+            pendingPlayerUpload = true;
             instances.push_back({&player, &playerMesh, model, true});
         }
         return instances;
@@ -1424,6 +1474,8 @@ private:
     Target mainTarget, mapTarget;
     CameraData environment;
     Mesh playerMesh;
+    SDL_GPUTransferBuffer* playerTransfer = nullptr;
+    Uint32 playerVertexBytes = 0;
     Draw player;
     std::optional<StageFour::PlayerVisualMotion> playerVisual;
     glm::mat4 childModel{1};

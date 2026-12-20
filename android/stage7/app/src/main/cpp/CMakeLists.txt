@@ -41,6 +41,7 @@ target_compile_definitions(main PRIVATE
     JELLYGAME_S8_VULKAN_TRIAL=$<BOOL:${JELLYGAME_S8_VULKAN_TRIAL}>)
 if(JELLYGAME_PROFILE_BUILD)
     target_compile_definitions(JellyGameWorld PRIVATE JELLYGAME_PROFILE_DETAILS=1)
+    target_compile_definitions(JellyGamePresentation PRIVATE JELLYGAME_PROFILE_DETAILS=1)
     target_link_libraries(main PRIVATE android)
 endif()
 target_include_directories(main SYSTEM PRIVATE "${STAGE7_DEPENDENCIES}")

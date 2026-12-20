@@ -103,17 +103,21 @@ void Game::Advance(double seconds, const Input& input, bool suspendTimer)
         switch (frame.phase) {
         case FramePhase::FixedUpdate: {
             const ProfileScope profile(ProfilePhase::PhysicsPrepare);
+            const CpuWorkScope cpuWork("cpu_physics_prepare");
             world->PreparePhysics(delta);
             break;
         }
         case FramePhase::Physics: {
             const ProfileScope profile(ProfilePhase::PhysicsStep);
+            const CpuWorkScope cpuWork("cpu_physics_step");
             world->Simulate(delta);
+            AddCpuWorkCount(CpuWorkCounter::FixedSteps);
             ++fixedSteps;
             break;
         }
         case FramePhase::PhysicsEvents: {
             const ProfileScope profile(ProfilePhase::PhysicsContacts);
+            const CpuWorkScope cpuWork("cpu_physics_contacts");
             world->DispatchContacts(delta, motor.GetRotation(), GetSession());
             break;
         }

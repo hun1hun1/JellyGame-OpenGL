@@ -626,6 +626,7 @@ int main(int, char**)
             }
             const bool profileFrame = profiler.Collecting() && ui.PlaysGame() && !capture;
             const ProfileCapture frameCapture(profileFrame);
+            const CpuWorkFrame cpuWorkFrame(game && ui.PlaysGame() && accept && !capture);
             const double gameStart = profileFrame ? ProfileNow() : 0;
             const auto stepsBefore = profileFrame ? game->GetFixedSteps() : 0;
             const bool showWorld = ui.HasWorld();

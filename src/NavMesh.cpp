@@ -1,5 +1,6 @@
 #include "NavMesh.h"
 
+#include "ProfileScope.h"
 #include "UnitySpace.h"
 
 #include <DetourAlloc.h>
@@ -211,6 +212,7 @@ std::optional<glm::vec3> Navigation::Project(glm::vec3 point, float radius, int 
 
 NavPath Navigation::FindPath(glm::vec3 from, glm::vec3 to, int areaMask, float sampleRadius) const
 {
+    const CpuWorkScope cpuWork("cpu_ai_find_path");
     const auto filter = impl->Filter(areaMask);
     glm::vec3 start(0), end(0);
     const auto startRef = impl->Nearest(from, sampleRadius, filter, start);

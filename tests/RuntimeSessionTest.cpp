@@ -265,9 +265,20 @@ void CheckMobileGraphics()
         "The 60 FPS cap must wait only for unused frame time.");
     limiter.BeginFrame(125'000'000, high);
     Require(limiter.Remaining(125'000'000) == 8'333'334 && limiter.Remaining(135'000'000) == 0,
-        "The 120 FPS cap must restart its interval from the actual frame after a delay.");
+        "Changing the cap must start a new interval at the current frame.");
     limiter.Reset();
     Require(limiter.Remaining(125'000'000) == 0, "A stale deadline must be discarded on suspend.");
+
+    limiter.BeginFrame(100'000'000, defaults);
+    limiter.BeginFrame(118'000'000, defaults);
+    Require(limiter.Remaining(118'000'000) == 15'333'334,
+        "A short wake-up delay must not move the next frame deadline.");
+    limiter.BeginFrame(135'000'000, defaults);
+    Require(limiter.Remaining(135'000'000) == 15'000'001,
+        "Consecutive wake-up delays must not accumulate in the pacing schedule.");
+    limiter.BeginFrame(170'000'000, defaults);
+    Require(limiter.Remaining(170'000'000) == 16'666'667,
+        "Missing a full interval must start a new schedule without catch-up frames.");
 
     StageTen::AndroidPerformancePolicy policy;
     policy.SetPreference(high);

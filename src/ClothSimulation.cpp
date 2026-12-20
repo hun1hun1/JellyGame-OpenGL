@@ -1,4 +1,5 @@
 #include "ClothSimulation.h"
+#include "ProfileScope.h"
 
 #include <algorithm>
 #include <array>
@@ -80,6 +81,10 @@ Cloth::Cloth(const StageAsset::Geometry& rest, const std::vector<float>& limits,
     for (auto& island : islands) {
         unpinnedIslands.push_back(std::move(island.second));
     }
+    // Keep pinned edges in the topology above. They cannot move either endpoint in the solver.
+    edges.erase(std::remove_if(edges.begin(), edges.end(), [&](const Edge& edge) {
+        return !(points[edge.first].limit > 0 || points[edge.second].limit > 0);
+    }), edges.end());
 }
 
 void Cloth::AnchorUnpinnedIslands()
@@ -126,6 +131,7 @@ void Cloth::Reset()
 std::vector<StageAsset::Vertex> Cloth::Update(const std::vector<StageAsset::Vertex>& pose,
     float seconds, glm::vec3 acceleration, bool scaling, bool failed)
 {
+    const CpuWorkScope cpuWork("cpu_cloth");
     if (scaling || failed) {
         wasScaling = scaling;
         wasFailed = failed;
@@ -154,49 +160,59 @@ std::vector<StageAsset::Vertex> Cloth::Update(const std::vector<StageAsset::Vert
             point.offset += velocity + acceleration * delta * delta;
         }
     }
-    for (int iteration = 0; iteration < 3; ++iteration) {
-        for (const auto& edge : edges) {
-            auto& first = points[edge.first];
-            auto& second = points[edge.second];
-            const float weight = static_cast<float>(first.limit > 0) + static_cast<float>(second.limit > 0);
-            const auto difference = (second.target + second.offset) - (first.target + first.offset);
-            const float current = glm::length(difference);
-            if (weight <= 0 || current <= 1e-7f) {
-                continue;
-            }
-            const float target = glm::distance(second.target, first.target);
-            const auto correction = difference * ((current - target) / (current * weight) * edge.stiffness);
-            if (first.limit > 0) {
-                first.offset += correction;
-            }
-            if (second.limit > 0) {
-                second.offset -= correction;
-            }
+    {
+        const CpuWorkScope constraints("cpu_cloth_constraints");
+        // The sampled pose is fixed while the three passes update the offsets.
+        for (auto& edge : edges) {
+            edge.targetLength = glm::distance(points[edge.second].target, points[edge.first].target);
         }
-        for (auto& point : points) {
-            const float distance = glm::length(point.offset);
-            if (distance > point.limit) {
-                point.offset *= point.limit / distance;
+        for (int iteration = 0; iteration < 3; ++iteration) {
+            for (const auto& edge : edges) {
+                auto& first = points[edge.first];
+                auto& second = points[edge.second];
+                const float weight = static_cast<float>(first.limit > 0) + static_cast<float>(second.limit > 0);
+                const auto difference = (second.target + second.offset) - (first.target + first.offset);
+                const float current = glm::length(difference);
+                if (current <= 1e-7f) {
+                    continue;
+                }
+                const auto correction = difference * ((current - edge.targetLength) / (current * weight) * edge.stiffness);
+                if (first.limit > 0) {
+                    first.offset += correction;
+                }
+                if (second.limit > 0) {
+                    second.offset -= correction;
+                }
             }
+            for (auto& point : points) {
+                const float distance = glm::length(point.offset);
+                if (distance > point.limit) {
+                    point.offset *= point.limit / distance;
+                }
+            }
+            AnchorUnpinnedIslands();
         }
-        AnchorUnpinnedIslands();
     }
     auto result = pose;
     for (std::size_t index = 0; index < result.size(); ++index) {
         result[index].position += points[groups[index]].offset;
     }
-    std::vector<glm::vec3> normalSums(points.size(), glm::vec3(0));
-    for (std::size_t index = 0; index + 2 < indices.size(); index += 3) {
-        const auto a = indices[index], b = indices[index + 1], c = indices[index + 2];
-        const auto normal = glm::cross(result[b].position - result[a].position, result[c].position - result[a].position);
-        normalSums[groups[a]] += normal;
-        normalSums[groups[b]] += normal;
-        normalSums[groups[c]] += normal;
-    }
-    for (std::size_t index = 0; index < result.size(); ++index) {
-        const auto normal = normalSums[groups[index]];
-        if (glm::dot(normal, normal) > 1e-10f) {
-            result[index].normal = glm::normalize(glm::dot(normal, pose[index].normal) < 0 ? -normal : normal);
+    {
+        const CpuWorkScope normals("cpu_cloth_normals");
+        AddCpuWorkCount(CpuWorkCounter::ClothVertices, result.size());
+        std::vector<glm::vec3> normalSums(points.size(), glm::vec3(0));
+        for (std::size_t index = 0; index + 2 < indices.size(); index += 3) {
+            const auto a = indices[index], b = indices[index + 1], c = indices[index + 2];
+            const auto normal = glm::cross(result[b].position - result[a].position, result[c].position - result[a].position);
+            normalSums[groups[a]] += normal;
+            normalSums[groups[b]] += normal;
+            normalSums[groups[c]] += normal;
+        }
+        for (std::size_t index = 0; index < result.size(); ++index) {
+            const auto normal = normalSums[groups[index]];
+            if (glm::dot(normal, normal) > 1e-10f) {
+                result[index].normal = glm::normalize(glm::dot(normal, pose[index].normal) < 0 ? -normal : normal);
+            }
         }
     }
     return result;

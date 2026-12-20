@@ -10,6 +10,7 @@
 #include <Jolt/Core/Factory.h>
 #include <Jolt/Core/JobSystemSingleThreaded.h>
 #include <Jolt/Core/TempAllocator.h>
+#include <Jolt/Geometry/AABox.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Body/BodyLock.h>
 #include <Jolt/Physics/Character/CharacterVirtual.h>
@@ -33,6 +34,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -129,8 +131,14 @@ struct JellyActor {
     std::vector<ShapeGeometry> shapes;
     float speed = 30, duration = 0.6f;
     bool inScene = true;
+    bool useChocolateBodyBounds = false;
     std::optional<Agent> agent;
     std::vector<std::size_t> fluids;
+};
+
+struct AgentNeighborCandidate {
+    std::size_t index;
+    AgentNeighbor neighbor;
 };
 
 struct MilkVolume {
@@ -140,6 +148,7 @@ struct MilkVolume {
 
 struct ChocolateVolume {
     ShapeGeometry shape;
+    JPH::AABox bounds;
     FluidFlow flow;
     float y, viscosity;
 };
@@ -515,6 +524,10 @@ struct PhysicsWorld::Impl : JPH::CharacterContactListener {
         for (const auto& collider : source.at("colliders")) {
             entry.shapes.push_back(MakeShape(collider, authored, true));
         }
+        // A single shape at the actor origin uses the same pose in the body and in the trigger query.
+        entry.useChocolateBodyBounds = entry.shapes.size() == 1 &&
+            entry.shapes.front().pose.position == glm::vec3(0) &&
+            entry.shapes.front().pose.rotation == glm::quat(1, 0, 0, 0);
         entry.actor = MakeBody(entry.shapes, {jelly.position}, jelly.aiEnabled ? JPH::EMotionType::Kinematic :
             JPH::EMotionType::Dynamic, dynamicLayer, source.at("mass"), source.at("id"));
         if (navigation && source.at("agent").at("kind") != "") {
@@ -531,11 +544,24 @@ struct PhysicsWorld::Impl : JPH::CharacterContactListener {
 
     void ChocolateContacts(Jelly& jelly, JellyActor& entry, std::size_t index)
     {
+        std::optional<JPH::AABox> bounds;
+        if (entry.useChocolateBodyBounds) {
+            const JPH::BodyLockRead lock(physics.GetBodyLockInterface(), entry.actor);
+            if (lock.Succeeded()) {
+                bounds = lock.GetBody().GetWorldSpaceBounds();
+            }
+        }
         std::vector<std::size_t> contacts;
-        const auto pose = ReadPose(entry.actor);
+        std::optional<Pose> pose;
         for (std::size_t volume = 0; volume < chocolate.size(); ++volume) {
+            if (bounds && !bounds->Overlaps(chocolate[volume].bounds)) {
+                continue;
+            }
+            if (!pose) {
+                pose = ReadPose(entry.actor);
+            }
             if (std::any_of(entry.shapes.begin(), entry.shapes.end(), [&](const auto& shape) {
-                    return Overlaps(chocolate[volume].shape, At(shape, pose));
+                    return Overlaps(chocolate[volume].shape, At(shape, *pose));
                 })) {
                 contacts.push_back(volume);
             }
@@ -584,7 +610,13 @@ struct PhysicsWorld::Impl : JPH::CharacterContactListener {
             milk.push_back({MakeShape(item.at("collider"), {}, true), MilkContact(item.at("respawnSeconds"))});
         }
         for (const auto& item : source.at("chocolate")) {
-            chocolate.push_back({MakeShape(item.at("collider"), {}, true),
+            auto shape = MakeShape(item.at("collider"), {}, true);
+            auto bounds = shape.geometry->GetWorldSpaceBounds(CenterOfMass(shape, 1), JPH::Vec3::sOne());
+            // Keep near-boundary pairs for the exact query after world-space transforms round.
+            const auto magnitude = JPH::Vec3::sMax(bounds.mMin.Abs(), bounds.mMax.Abs());
+            bounds.ExpandBy(JPH::Vec3::sReplicate(JPH::cDefaultCollisionTolerance) +
+                magnitude * (8 * std::numeric_limits<float>::epsilon()));
+            chocolate.push_back({std::move(shape), bounds,
                 ReadFluidFlow(item, random), item.at("surfaceY"), item.at("viscosity")});
         }
         for (const auto& item : source.at("pudding")) {
@@ -599,21 +631,44 @@ struct PhysicsWorld::Impl : JPH::CharacterContactListener {
         }
     }
 
+    void PrepareAgentNeighborCandidates()
+    {
+        const CpuWorkScope cpuWork("cpu_ai_neighbor_prepare");
+        // Preserve the traversal order used by avoidance's floating-point accumulation.
+        aiNeighborCandidates.clear();
+        for (std::size_t index = 0; index < jellies.size(); ++index) {
+            const auto& jelly = jellies[index];
+            const auto& agent = jellyActors[index].agent;
+            if (jelly.aiEnabled && agent) {
+                aiNeighborCandidates.push_back({index, {jelly.position, agent->Radius(), agent->Priority()}});
+            }
+        }
+    }
+
     void MoveAgent(Jelly& jelly, JellyActor& entry, std::size_t index, float seconds)
     {
         if (!jelly.aiEnabled || !entry.agent || !entry.agent->IsBound()) {
             return;
         }
-        std::vector<AgentNeighbor> neighbors;
-        for (std::size_t other = 0; other < jellies.size(); ++other) {
-            const auto& nearby = jellyActors[other].agent;
-            const auto separation = jelly.position - jellies[other].position;
-            if (other != index && jellies[other].aiEnabled && nearby &&
-                glm::dot(separation, separation) < 36) {
-                neighbors.push_back({jellies[other].position, nearby->Radius(), nearby->Priority()});
+        const auto motion = [&] {
+            const CpuWorkScope cpuWork("cpu_jelly_ai");
+            AddCpuWorkCount(CpuWorkCounter::JellyAiUpdates);
+            agentNeighbors.clear();
+            {
+                const CpuWorkScope neighborScan("cpu_ai_neighbor_scan");
+                AddCpuWorkCount(CpuWorkCounter::JellyNeighborChecks, aiNeighborCandidates.size());
+                for (const auto& candidate : aiNeighborCandidates) {
+                    if (candidate.index == index) {
+                        continue;
+                    }
+                    const auto separation = jelly.position - candidate.neighbor.position;
+                    if (glm::dot(separation, separation) < 36) {
+                        agentNeighbors.push_back(candidate.neighbor);
+                    }
+                }
             }
-        }
-        const auto motion = entry.agent->Advance(*navigation, seconds, neighbors, random);
+            return entry.agent->Advance(*navigation, seconds, agentNeighbors, random);
+        }();
         MoveBody(entry.actor, {motion.position, motion.rotation}, seconds);
         if (motion.walking) {
             jelly.walkTime = jelly.walking ? jelly.walkTime + seconds : 0;
@@ -682,6 +737,8 @@ struct PhysicsWorld::Impl : JPH::CharacterContactListener {
     std::map<std::string, std::pair<JPH::BodyID, ShapeGeometry>> worldShapes;
     std::vector<Jelly> jellies;
     std::vector<JellyActor> jellyActors;
+    std::vector<AgentNeighborCandidate> aiNeighborCandidates;
+    std::vector<AgentNeighbor> agentNeighbors;
     std::mt19937 random;
     Navigation* navigation = nullptr;
     const Json* templates = nullptr;
@@ -744,6 +801,7 @@ void PhysicsWorld::SetPlayerScale(float scale)
 
 MoveResult PhysicsWorld::MovePlayer(glm::vec3 delta, float seconds)
 {
+    const CpuWorkScope cpuWork("cpu_jolt_character");
     using namespace JPH;
     if (seconds <= 0 || glm::dot(delta, delta) < impl->minimumMove * impl->minimumMove) {
         return {PlayerPosition(), impl->player->IsSupported(), false};
@@ -777,6 +835,7 @@ MoveResult PhysicsWorld::MovePlayer(glm::vec3 delta, float seconds)
     const glm::vec3 horizontal(direction.x, 0, direction.z);
     for (const auto& contact : player.GetActiveContacts()) {
         if (contact.mHadCollision && !contact.mWasDiscarded) {
+            AddCpuWorkCount(CpuWorkCounter::PlayerContacts);
             impl->ObserveCharacterContact(contact);
         }
     }
@@ -804,14 +863,27 @@ void PhysicsWorld::PreparePhysics(float seconds)
 {
     const auto target = PlayerPosition();
     auto& bodies = impl->Bodies();
+    if (impl->navigation) {
+        impl->PrepareAgentNeighborCandidates();
+    }
+    auto neighbor = impl->aiNeighborCandidates.begin();
     for (std::size_t index = 0; index < impl->jellies.size(); ++index) {
         auto& jelly = impl->jellies[index];
         auto& entry = impl->jellyActors[index];
+        AgentNeighborCandidate* candidate = nullptr;
+        if (neighbor != impl->aiNeighborCandidates.end() && neighbor->index == index) {
+            candidate = &*neighbor;
+            ++neighbor;
+        }
         if (!entry.inScene) {
             continue;
         }
         jelly.position = impl->ReadPose(entry.actor).position;
         jelly.FixedUpdate(seconds, target, entry.speed, entry.duration);
+        if (candidate) {
+            // Later agents in this step see the same freshly read position as the jelly list.
+            candidate->neighbor.position = jelly.position;
+        }
         if (jelly.absorbing) {
             bodies.SetLinearVelocity(entry.actor, Jolt(jelly.velocity));
         }
@@ -837,9 +909,17 @@ void PhysicsWorld::PreparePhysics(float seconds)
 
 void PhysicsWorld::Simulate(float seconds)
 {
-    if (impl->physics.Update(seconds, 1, &impl->allocator, &impl->jobs) != JPH::EPhysicsUpdateError::None) {
-        throw std::runtime_error("Jolt update capacity exceeded.");
+    {
+        const CpuWorkScope cpuWork("cpu_jolt_update");
+        if (impl->physics.Update(seconds, 1, &impl->allocator, &impl->jobs) != JPH::EPhysicsUpdateError::None) {
+            throw std::runtime_error("Jolt update capacity exceeded.");
+        }
     }
+#if JELLYGAME_PROFILE_DETAILS
+    if (activeCpuWork) {
+        AddCpuWorkCount(CpuWorkCounter::ActiveRigidBodies, impl->physics.GetNumActiveBodies(JPH::EBodyType::RigidBody));
+    }
+#endif
     for (std::size_t index = 0; index < impl->jellies.size(); ++index) {
         const auto& entry = impl->jellyActors[index];
         if (entry.inScene) {

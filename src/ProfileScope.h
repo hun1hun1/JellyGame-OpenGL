@@ -1,11 +1,13 @@
 #pragma once
 
+#include <cstddef>
+
 #if JELLYGAME_PROFILE_DETAILS
 #include <android/trace.h>
 
 #include <array>
 #include <chrono>
-#include <cstddef>
+#include <cstdint>
 #endif
 
 enum class ProfilePhase {
@@ -135,4 +137,100 @@ struct ProfileCapture {
 struct ProfileScope {
     explicit ProfileScope(ProfilePhase) {}
 };
+#endif
+
+enum class CpuWorkCounter {
+    PoseVertices,
+    ClothVertices,
+    DynamicUploadBytes,
+    OtherUploadBytes,
+    JellyAiUpdates,
+    JellyNeighborChecks,
+    FixedSteps,
+    ActiveRigidBodies,
+    PlayerContacts,
+    Count
+};
+
+#if JELLYGAME_PROFILE_DETAILS
+inline constexpr const char* cpuWorkCounterNames[]{
+    "cpu_pose_vertices", "cpu_cloth_vertices", "cpu_dynamic_upload_bytes", "cpu_other_upload_bytes",
+    "cpu_jelly_ai_updates", "cpu_jelly_neighbor_checks", "cpu_fixed_steps", "cpu_active_rigid_bodies",
+    "cpu_player_contacts"
+};
+static_assert(sizeof(cpuWorkCounterNames) / sizeof(cpuWorkCounterNames[0]) ==
+    static_cast<std::size_t>(CpuWorkCounter::Count));
+
+using CpuWorkCounters = std::array<std::int64_t, static_cast<std::size_t>(CpuWorkCounter::Count)>;
+inline thread_local CpuWorkCounters* activeCpuWork = nullptr;
+
+class CpuWorkFrame {
+public:
+    explicit CpuWorkFrame(bool enabled) : active(enabled && ATrace_isEnabled())
+    {
+        if (active) {
+            activeCpuWork = &counters;
+            ATrace_beginSection("cpu_work_frame");
+        }
+    }
+
+    ~CpuWorkFrame()
+    {
+        if (active) {
+            for (std::size_t index = 0; index < counters.size(); ++index) {
+                ATrace_setCounter(cpuWorkCounterNames[index], counters[index]);
+            }
+            ATrace_endSection();
+            activeCpuWork = nullptr;
+        }
+    }
+
+    CpuWorkFrame(const CpuWorkFrame&) = delete;
+    CpuWorkFrame& operator=(const CpuWorkFrame&) = delete;
+
+private:
+    bool active;
+    CpuWorkCounters counters{};
+};
+
+class CpuWorkScope {
+public:
+    explicit CpuWorkScope(const char* name, bool enabled = true)
+        : active(enabled && activeCpuWork != nullptr)
+    {
+        if (active) {
+            ATrace_beginSection(name);
+        }
+    }
+
+    ~CpuWorkScope()
+    {
+        if (active) {
+            ATrace_endSection();
+        }
+    }
+
+    CpuWorkScope(const CpuWorkScope&) = delete;
+    CpuWorkScope& operator=(const CpuWorkScope&) = delete;
+
+private:
+    bool active;
+};
+
+inline void AddCpuWorkCount(CpuWorkCounter counter, std::size_t value = 1)
+{
+    if (activeCpuWork) {
+        (*activeCpuWork)[static_cast<std::size_t>(counter)] += static_cast<std::int64_t>(value);
+    }
+}
+#else
+struct CpuWorkFrame {
+    explicit CpuWorkFrame(bool) {}
+};
+
+struct CpuWorkScope {
+    explicit CpuWorkScope(const char*, bool = true) {}
+};
+
+inline void AddCpuWorkCount(CpuWorkCounter, std::size_t = 1) {}
 #endif

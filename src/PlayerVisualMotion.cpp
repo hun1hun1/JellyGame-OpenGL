@@ -1,4 +1,5 @@
 #include "PlayerVisualMotion.h"
+#include "ProfileScope.h"
 
 #include <algorithm>
 #include <cmath>
@@ -57,6 +58,8 @@ const std::vector<Vertex>& PlayerVisualMotion::Update(MoveMode next, float delta
         visual.at("playerTransitions").at(static_cast<std::size_t>(mode)).at("looping").get<bool>() : mode != MoveMode::Jump;
     pose = Sample(animation, rebinding ? 0 : time, loop);
     if (!rebinding && time < transition && blendFrom.size() == pose.size()) {
+        const CpuWorkScope blend("cpu_pose_crossfade");
+        AddCpuWorkCount(CpuWorkCounter::PoseVertices, pose.size());
         const float mix = time / transition;
         for (std::size_t index = 0; index < pose.size(); ++index) {
             Interpolate(pose[index], blendFrom[index], pose[index], mix);
@@ -135,6 +138,7 @@ const Geometry& PlayerVisualMotion::Pose(const Json& frame, const std::string& i
 
 std::vector<Vertex> PlayerVisualMotion::Sample(const Json& animation, float seconds, bool loop)
 {
+    const CpuWorkScope cpuWork("cpu_pose_sample");
     const auto& sequence = animation.at("frames");
     const float duration = animation.at("seconds"), samples = animation.at("frequency");
     const float frame = (loop ? std::fmod(seconds, duration) : std::clamp(seconds, 0.0f, duration)) * samples;
@@ -147,6 +151,8 @@ std::vector<Vertex> PlayerVisualMotion::Sample(const Json& animation, float seco
     }
     auto result = first.vertices;
     if (secondIndex != firstIndex) {
+        const CpuWorkScope interpolation("cpu_pose_interpolate");
+        AddCpuWorkCount(CpuWorkCounter::PoseVertices, result.size());
         for (std::size_t index = 0; index < result.size(); ++index) {
             Interpolate(result[index], first.vertices[index], second.vertices[index], frame - firstIndex);
         }
