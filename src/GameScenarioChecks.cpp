@@ -53,11 +53,15 @@ void VerifyController(const std::filesystem::path& root, const Json& source)
     AddFixtureBox(fixture, "CCT-step", {3.5f, 0.15f, 0}, {2, 0.3f, 10}, identity);
     AddFixtureBox(fixture, "CCT-ramp", {9.5f, 0.7f, 0}, {6, 0.5f, 10},
         glm::angleAxis(glm::radians(15.0f), glm::vec3(0, 0, 1)));
-    AddFixtureBox(fixture, "CCT-pushable", {17, 0.8f, 0}, {1, 1, 1}, identity);
+    constexpr float sphereRadius = 0.8f;
+    const glm::vec3 sphereCenter(17, sphereRadius, 0);
+    const glm::vec3 centerOffset(0, 0.35f, 0);
+    AddFixtureBox(fixture, "CCT-pushable", sphereCenter - centerOffset, {1, 1, 1}, identity);
     auto& pushable = fixture.at("colliders").back();
     pushable["type"] = "SphereCollider";
     pushable["bodyId"] = "comparison-sphere";
-    pushable["radius"] = 0.8;
+    pushable["center"]["y"] = centerOffset.y;
+    pushable["radius"] = sphereRadius;
     pushable["mass"] = 1;
     bool sphereHit = false;
     PhysicsWorld world(root, fixture, [&](std::string_view event, std::size_t) {
@@ -87,7 +91,13 @@ void VerifyController(const std::filesystem::path& root, const Json& source)
             << ", dy=" << displacement.y << ", player x=" << player.x << ", y=" << player.y << '\n';
         throw std::runtime_error("Controller push did not apply the sphere impulse.");
     }
-    std::cout << "Controller floor, 0.30 m step, 15 degree ramp and sphere impulse verified\n";
+    const auto transform = world.BodyTransform("comparison-sphere");
+    const auto center = glm::vec3(transform * glm::vec4(sphereCenter, 1));
+    const auto hit = world.ProbeGround("CCT-pushable", sphereCenter + displacement + glm::vec3(0, 2, 0), 4);
+    Require(glm::distance(center, sphereCenter + displacement) > 0.05f && hit &&
+        glm::distance(center, hit->position - hit->normal * sphereRadius) < 0.002f,
+        "The rolling sphere's render transform did not follow the off-center collider.");
+    std::cout << "Controller floor, 0.30 m step, 15 degree ramp, sphere impulse and render transform verified\n";
 }
 }
 

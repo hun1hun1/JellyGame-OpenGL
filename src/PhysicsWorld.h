@@ -32,6 +32,8 @@ public:
     void AdvanceMap(float seconds);
     glm::vec3 PlayerPosition() const;
     glm::vec3 BodyOffset(const std::string& id) const;
+    // Maps a point in the authored world pose to its current world pose.
+    glm::mat4 BodyTransform(const std::string& id) const;
     const std::vector<Jelly>& GetJellies() const;
     bool RendererHidden(const std::string& id) const;
     bool IsSteppingMilk() const;

@@ -13,6 +13,6 @@
 | 플레이어 | `MovePlayer()`는 변위와 초 단위 델타를 받아 충돌 이후 위치·접지·천장 상태를 반환합니다. `PlacePlayer()`는 위치를 설정하고, `SetPlayerScale()`는 캡슐에 크기 변화를 반영합니다. |
 | 고정 물리 | `PreparePhysics()` → `Simulate()` → `DispatchContacts()` 순서로 실행합니다. 접촉 처리에는 플레이어 회전과 게임 규칙 세션이 필요합니다. |
 | 맵 조립 | `AdvanceMap()`은 생성기·우유·초콜릿·푸딩의 시간 상태를 진행합니다. `SetScaleDepth()`는 저울의 판정 깊이를 물리 표현에 반영합니다. |
-| 표현·검증 | `BodyOffset()`, `GetJellies()`, `RendererHidden()`, `IsSteppingMilk()`, `PuddingTime()`, `RotorTransform()`으로 게임과 렌더링 상태를 읽습니다. `ProbeGround()`는 개별 바닥 형상의 근거 위치와 법선을 선택값으로 돌려주며 `PlaceJelly()`는 체크포인트에 사용합니다. |
+| 표현·검증 | `BodyTransform()`은 씬의 최초 강체 자세를 현재 자세로 옮기는 월드 변환을 반환합니다. 렌더러가 내보낸 모델 행렬 앞에 곱하며, 등록되지 않은 ID는 단위 행렬을 반환합니다. `BodyOffset()`은 검증에서 루트의 위치 변화를 읽습니다. `GetJellies()`, `RendererHidden()`, `IsSteppingMilk()`, `PuddingTime()`, `RotorTransform()`으로 게임과 렌더링 상태를 읽습니다. `ProbeGround()`는 개별 형상의 교차 위치와 법선을 반환하며 `PlaceJelly()`는 체크포인트에 사용합니다. |
 
 [공개 메서드와 GroundHit](../../../src/PhysicsWorld.h#L10) · [Jolt 구현](JoltWorld.cpp.md) · [PhysX 구현](PhysXWorld.cpp.md) · [프레임 순서](GameSimulation.cpp.md)

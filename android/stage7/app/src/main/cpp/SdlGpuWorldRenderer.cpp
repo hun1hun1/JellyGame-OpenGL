@@ -8,6 +8,7 @@
 
 #include <glm/ext/matrix_clip_space.hpp>
 #include <glm/gtc/packing.hpp>
+#include <vulkan/vulkan.h>
 
 #include <algorithm>
 #include <array>
@@ -16,11 +17,14 @@
 #include <cstring>
 #include <limits>
 #include <map>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <tuple>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace {
 using namespace StageAsset;
@@ -56,8 +60,55 @@ private:
 
 constexpr auto textureFormat = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
 constexpr auto sceneFormat = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+constexpr auto packedWorldFormat = SDL_GPU_TEXTUREFORMAT_R11G11B10_UFLOAT;
+constexpr auto sceneUsage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
 constexpr auto depthFormat = SDL_GPU_TEXTUREFORMAT_D16_UNORM;
 constexpr glm::vec4 fullRect(0, 0, 1, 1);
+
+bool SupportsPackedWorldFormat(SDL_GPUDevice* device, const char* deviceName)
+{
+    if (!SDL_GPUTextureSupportsFormat(device, packedWorldFormat, SDL_GPU_TEXTURETYPE_2D, sceneUsage)) {
+        return false;
+    }
+
+    // SDL's color-target check does not test blending. SDL owns its Vulkan instance,
+    // so query the physical devices matching its reported device name separately.
+    VkInstanceCreateInfo createInfo{};
+    createInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    VkInstance handle = VK_NULL_HANDLE;
+    if (vkCreateInstance(&createInfo, nullptr, &handle) != VK_SUCCESS) {
+        return false;
+    }
+    const auto destroy = [](VkInstance instance) { vkDestroyInstance(instance, nullptr); };
+    const std::unique_ptr<std::remove_pointer_t<VkInstance>, decltype(destroy)> instance(handle, destroy);
+    std::uint32_t count = 0;
+    if (vkEnumeratePhysicalDevices(instance.get(), &count, nullptr) != VK_SUCCESS || count == 0) {
+        return false;
+    }
+    std::vector<VkPhysicalDevice> physicalDevices(count);
+    if (vkEnumeratePhysicalDevices(instance.get(), &count, physicalDevices.data()) != VK_SUCCESS) {
+        return false;
+    }
+    constexpr VkFormatFeatureFlags required = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
+        VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT;
+    bool found = false;
+    for (std::uint32_t index = 0; index < count; ++index) {
+        const auto physicalDevice = physicalDevices[index];
+        VkPhysicalDeviceProperties properties{};
+        vkGetPhysicalDeviceProperties(physicalDevice, &properties);
+        if (std::strcmp(properties.deviceName, deviceName) != 0) {
+            continue;
+        }
+        VkFormatProperties formatProperties{};
+        vkGetPhysicalDeviceFormatProperties(physicalDevice, VK_FORMAT_B10G11R11_UFLOAT_PACK32, &formatProperties);
+        if ((formatProperties.optimalTilingFeatures & required) != required) {
+            return false;
+        }
+        found = true;
+    }
+    return found;
+}
 
 void Require(bool condition, const char* operation)
 {
@@ -335,6 +386,11 @@ struct OutputPipelines {
     SDL_GPUGraphicsPipeline* sprite = nullptr;
 };
 
+struct ScenePipelines {
+    SDL_GPUGraphicsPipeline* sky = nullptr;
+    SDL_GPUGraphicsPipeline* mesh[4][3][2]{};
+};
+
 struct Target {
     SDL_GPUTexture* color = nullptr;
     SDL_GPUTexture* depth = nullptr;
@@ -388,7 +444,7 @@ public:
         for (const auto& [key, texture] : textures) {
             SDL_ReleaseGPUTexture(device, texture);
         }
-        for (auto* texture : {white, cube, shadow, captureTexture}) {
+        for (auto* texture : {white, cube, shadow, bloomTexture, captureTexture}) {
             if (texture) {
                 SDL_ReleaseGPUTexture(device, texture);
             }
@@ -436,8 +492,9 @@ public:
         output = CreateOutput(outputFormat);
 
         const auto properties = SDL_GetGPUDeviceProperties(device);
-        SDL_Log("STAGE10 graphics driver=%s device=%s", SDL_GetGPUDeviceDriver(device),
-            SDL_GetStringProperty(properties, SDL_PROP_GPU_DEVICE_NAME_STRING, "unknown"));
+        const auto* deviceName = SDL_GetStringProperty(properties, SDL_PROP_GPU_DEVICE_NAME_STRING, "unknown");
+        SDL_Log("STAGE10 graphics driver=%s device=%s", SDL_GetGPUDeviceDriver(device), deviceName);
+        worldFormat = SupportsPackedWorldFormat(device, deviceName) ? packedWorldFormat : sceneFormat;
         clampSampler = Sampler("", "", "");
         UploadBatch upload(device);
         white = MakeTexture(device, textureFormat, SDL_GPU_TEXTUREUSAGE_SAMPLER, 1, 1);
@@ -452,6 +509,9 @@ public:
             return;
         }
         const auto& play = *scene;
+        const auto& post = visual->at("post");
+        bloomSettings = {post.value("bloomThreshold", 0.f), post.value("bloomIntensity", 0.f),
+            post.value("bloomScatter", 0.f), 0.f};
         const auto release = [this](SDL_GPUShader* shader) { SDL_ReleaseGPUShader(device, shader); };
         const std::unique_ptr<SDL_GPUShader, decltype(release)> vertex(
             MakeShader(device, "shaders/mesh.vert.spv", SDL_GPU_SHADERSTAGE_VERTEX, 0, 1), release);
@@ -463,23 +523,35 @@ public:
             MakeShader(device, "shaders/screen.vert.spv", SDL_GPU_SHADERSTAGE_VERTEX, 0, 1), release);
         const std::unique_ptr<SDL_GPUShader, decltype(release)> skyFragment(
             MakeShader(device, "shaders/sky.frag.spv", SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1), release);
-        for (int style = 0; style < 4; ++style) {
-            for (int cull = 0; cull < 3; ++cull) {
-                for (int mirrored = 0; mirrored < 2; ++mirrored) {
-                    const auto front = mirrored ? SDL_GPU_FRONTFACE_CLOCKWISE : SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE;
-                    const auto cullMode = cull == 0 ? SDL_GPU_CULLMODE_NONE :
-                        cull == 1 ? SDL_GPU_CULLMODE_FRONT : SDL_GPU_CULLMODE_BACK;
-                    worldPipelines[style][cull][mirrored] = TrackPipeline(MakePipeline(device, vertex.get(),
-                        fragment.get(), sceneFormat, true, true, (style & 1) != 0, (style & 2) != 0, cullMode, front));
+        const auto makeScenePipelines = [&](ScenePipelines& pipelines, SDL_GPUTextureFormat format) {
+            for (int style = 0; style < 4; ++style) {
+                for (int cull = 0; cull < 3; ++cull) {
+                    for (int mirrored = 0; mirrored < 2; ++mirrored) {
+                        const auto front = mirrored ? SDL_GPU_FRONTFACE_CLOCKWISE : SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE;
+                        const auto cullMode = cull == 0 ? SDL_GPU_CULLMODE_NONE :
+                            cull == 1 ? SDL_GPU_CULLMODE_FRONT : SDL_GPU_CULLMODE_BACK;
+                        pipelines.mesh[style][cull][mirrored] = TrackPipeline(MakePipeline(device, vertex.get(),
+                            fragment.get(), format, true, true, (style & 1) != 0, (style & 2) != 0, cullMode, front));
+                    }
                 }
             }
+            pipelines.sky = TrackPipeline(MakePipeline(device, screenVertex.get(), skyFragment.get(), format,
+                false, true, false, false));
+        };
+        makeScenePipelines(mainPipelines, worldFormat);
+        makeScenePipelines(mapPipelines, textureFormat);
+        if (bloomSettings.y > 0.0f) {
+            const std::unique_ptr<SDL_GPUShader, decltype(release)> bloomFragment(
+                MakeShader(device, "shaders/bloom.frag.spv", SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1), release);
+            bloomPipeline = TrackPipeline(MakePipeline(device, screenVertex.get(), bloomFragment.get(),
+                worldFormat, false, false, false, false));
         }
         shadowPipeline = TrackPipeline(MakePipeline(device, vertex.get(), shadowFragment.get(),
             SDL_GPU_TEXTUREFORMAT_INVALID, true, true, true, false));
-        skyPipeline = TrackPipeline(MakePipeline(device, screenVertex.get(), skyFragment.get(), sceneFormat,
-            false, true, false, false));
         shadowSampler = Sampler("Point", "", "");
-        ResizeTarget(mapTarget, map->at("width"), map->at("height"));
+        ResizeTarget(mapTarget, textureFormat, map->at("width"), map->at("height"));
+        SDL_Log("STAGE10 minimap target=%ux%u format=RGBA8_UNORM hz=20",
+            mapTarget.width, mapTarget.height);
 
         UploadBatch upload(device);
         LoadSky(upload);
@@ -616,8 +688,20 @@ public:
         if (game) {
             const auto worldSize = StageTen::ScreenLayout::WorldRenderSize({width, height}, worldScalePercent);
             if (mainTarget.width != worldSize.x || mainTarget.height != worldSize.y) {
-                ResizeTarget(mainTarget, worldSize.x, worldSize.y);
-                SDL_Log("STAGE10 world target=%ux%u output=%ux%u", worldSize.x, worldSize.y, width, height);
+                ResizeTarget(mainTarget, worldFormat, worldSize.x, worldSize.y);
+                if (bloomPipeline) {
+                    if (bloomTexture) {
+                        SDL_ReleaseGPUTexture(device, std::exchange(bloomTexture, nullptr));
+                    }
+                    const auto bloomWidth = (worldSize.x + 1) / 2;
+                    const auto bloomHeight = (worldSize.y + 1) / 2;
+                    bloomTexture = MakeTexture(device, worldFormat, sceneUsage, bloomWidth, bloomHeight);
+                    SDL_Log("STAGE10 bloom target=%ux%u",
+                        bloomWidth, bloomHeight);
+                }
+                SDL_Log("STAGE10 world target=%ux%u output=%ux%u format=%s",
+                    worldSize.x, worldSize.y, width, height,
+                    worldFormat == packedWorldFormat ? "B10G11R11_UFLOAT_PACK32" : "R16G16B16A16_SFLOAT");
             }
             const auto mainCamera = MainCamera(*game, layout.WorldAspect());
             const auto& status = game->GetSession().GetState();
@@ -628,16 +712,19 @@ public:
             }();
             {
                 const ProfileRenderPass profile(ProfilePhase::RenderWorld, commands, "Main world");
-                DrawWorld(commands, mainTarget, mainCamera, lightMatrix, instances, playerColor);
+                DrawWorld(commands, mainTarget, mainPipelines, mainCamera, lightMatrix, instances, playerColor);
             }
             minimapAge += std::max(0.0f, frameSeconds);
-            constexpr float lowQualityMinimapPeriod = 1.0f / 20;
-            if (showMinimap && (!minimapReady || worldScalePercent > 60 || minimapAge >= lowQualityMinimapPeriod ||
+            constexpr float minimapPeriod = 1.0f / 20;
+            if (showMinimap && (!minimapReady || minimapAge >= minimapPeriod ||
                     !capturePath.empty())) {
                 const ProfileRenderPass profile(ProfilePhase::RenderMinimap, commands, "Minimap");
-                DrawWorld(commands, mapTarget, MapCamera(), lightMatrix, instances, playerColor);
-                minimapAge = 0;
+                DrawWorld(commands, mapTarget, mapPipelines, MapCamera(), lightMatrix, instances, playerColor);
+                minimapAge = minimapReady ? std::fmod(minimapAge, minimapPeriod) : 0.0f;
                 minimapReady = true;
+            }
+            if (bloomTexture) {
+                DrawBloom(commands);
             }
         }
 
@@ -698,7 +785,7 @@ private:
         const std::unique_ptr<SDL_GPUShader, decltype(release)> vertex(
             MakeShader(device, "shaders/screen.vert.spv", SDL_GPU_SHADERSTAGE_VERTEX, 0, 1), release);
         const std::unique_ptr<SDL_GPUShader, decltype(release)> composite(
-            MakeShader(device, "shaders/composite.frag.spv", SDL_GPU_SHADERSTAGE_FRAGMENT, 3, 1), release);
+            MakeShader(device, "shaders/composite.frag.spv", SDL_GPU_SHADERSTAGE_FRAGMENT, 4, 1), release);
         const std::unique_ptr<SDL_GPUShader, decltype(release)> sprite(
             MakeShader(device, "shaders/sprite.frag.spv", SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1), release);
         return {
@@ -1058,7 +1145,7 @@ private:
             auto model = draw.model;
             auto* mesh = draw.mesh;
             if (!draw.bodyId.empty()) {
-                model[3] += glm::vec4(physics.BodyOffset(draw.bodyId), 0);
+                model = physics.BodyTransform(draw.bodyId) * model;
             }
             if (draw.scale) {
                 model[3].y -= status.scaleDepth;
@@ -1131,14 +1218,13 @@ private:
         target = {};
     }
 
-    void ResizeTarget(Target& target, Uint32 width, Uint32 height)
+    void ResizeTarget(Target& target, SDL_GPUTextureFormat format, Uint32 width, Uint32 height)
     {
         if (target.width == width && target.height == height) {
             return;
         }
         ReleaseTarget(target);
-        target.color = MakeTexture(device, sceneFormat,
-            SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER, width, height);
+        target.color = MakeTexture(device, format, sceneUsage, width, height);
         target.depth = MakeTexture(device, depthFormat, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET, width, height);
         target.width = width;
         target.height = height;
@@ -1146,7 +1232,7 @@ private:
 
     void ResizeShadow(int worldScalePercent)
     {
-        const auto authoredSize = std::clamp(visual->value("shadowResolution", 1024), 256, 2048);
+        const auto authoredSize = std::clamp(visual->value("shadowResolution", 1024), 256, 1024);
         const auto size = static_cast<Uint32>(worldScalePercent <= 60 ? std::min(authoredSize, 512) : authoredSize);
         if (shadowSize == size) {
             return;
@@ -1157,6 +1243,7 @@ private:
         shadow = MakeTexture(device, depthFormat, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET |
             SDL_GPU_TEXTUREUSAGE_SAMPLER, size, size);
         shadowSize = size;
+        SDL_Log("STAGE10 shadow target=%ux%u format=D16_UNORM", size, size);
     }
 
     static void BindMesh(SDL_GPURenderPass* pass, const Mesh& mesh)
@@ -1212,8 +1299,8 @@ private:
         return light;
     }
 
-    void DrawWorld(SDL_GPUCommandBuffer* commands, const Target& target, const Camera& camera,
-        glm::mat4 lightMatrix, const std::vector<Instance>& instances, glm::vec3 playerColor)
+    void DrawWorld(SDL_GPUCommandBuffer* commands, const Target& target, const ScenePipelines& pipelines,
+        const Camera& camera, glm::mat4 lightMatrix, const std::vector<Instance>& instances, glm::vec3 playerColor)
     {
         SDL_GPUColorTargetInfo color{};
         color.texture = target.color;
@@ -1229,7 +1316,7 @@ private:
         depth.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
         auto* pass = SDL_BeginGPURenderPass(commands, &color, 1, &depth);
         if (camera.sky) {
-            SDL_BindGPUGraphicsPipeline(pass, skyPipeline);
+            SDL_BindGPUGraphicsPipeline(pass, pipelines.sky);
             SDL_PushGPUVertexUniformData(commands, 0, &fullRect, sizeof(fullRect));
             const SDL_GPUTextureSamplerBinding binding{cube, clampSampler};
             SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
@@ -1287,7 +1374,7 @@ private:
             const auto& instance = *call.instance;
             const auto& material = *call.material;
             const int style = (material.depthWrite ? 1 : 0) | (material.data.shader.z > 0 ? 2 : 0);
-            auto* pipeline = worldPipelines[style][material.cull][UnitySpace::ReversesWinding(instance.model)];
+            auto* pipeline = pipelines.mesh[style][material.cull][UnitySpace::ReversesWinding(instance.model)];
             if (pipeline != currentPipeline) {
                 SDL_BindGPUGraphicsPipeline(pass, pipeline);
                 currentPipeline = pipeline;
@@ -1320,6 +1407,22 @@ private:
             outputFormat == SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM_SRGB;
     }
 
+    void DrawBloom(SDL_GPUCommandBuffer* commands)
+    {
+        SDL_GPUColorTargetInfo color{};
+        color.texture = bloomTexture;
+        color.load_op = SDL_GPU_LOADOP_DONT_CARE;
+        color.store_op = SDL_GPU_STOREOP_STORE;
+        auto* pass = SDL_BeginGPURenderPass(commands, &color, 1, nullptr);
+        SDL_BindGPUGraphicsPipeline(pass, bloomPipeline);
+        SDL_PushGPUVertexUniformData(commands, 0, &fullRect, sizeof(fullRect));
+        SDL_PushGPUFragmentUniformData(commands, 0, &bloomSettings, sizeof(bloomSettings));
+        const SDL_GPUTextureSamplerBinding sceneBinding{mainTarget.color, clampSampler};
+        SDL_BindGPUFragmentSamplers(pass, 0, &sceneBinding, 1);
+        SDL_DrawGPUPrimitives(pass, 6, 1, 0, 0);
+        SDL_EndGPURenderPass(pass);
+    }
+
     void DrawComposite(SDL_GPUCommandBuffer* commands, SDL_GPURenderPass* pass, glm::vec2 size,
         const StageTen::ScreenLayout& layout, bool showMinimap)
     {
@@ -1345,14 +1448,15 @@ private:
                 post.value("vignetteSmoothness", 0.f) * 5.f},
             {glm::vec3(LinearColor(Color(post.at("vignetteColor")))),
                 post.value("vignetteRounded", false) ? size.x / size.y : 1.f},
-            {post.value("bloomThreshold", 0.f), post.value("bloomIntensity", 0.f), post.value("bloomScatter", 0.f), 0}
+            bloomSettings
         }};
         SDL_BindGPUGraphicsPipeline(pass, output.composite);
         SDL_PushGPUVertexUniformData(commands, 0, &fullRect, sizeof(fullRect));
         SDL_PushGPUFragmentUniformData(commands, 0, data.data(), sizeof(data));
         const SDL_GPUTextureSamplerBinding bindings[]{{mainTarget.color, clampSampler},
-            {showMinimap ? mapTarget.color : white, clampSampler}, {maskTexture, clampSampler}};
-        SDL_BindGPUFragmentSamplers(pass, 0, bindings, 3);
+            {showMinimap ? mapTarget.color : white, clampSampler}, {maskTexture, clampSampler},
+            {bloomTexture ? bloomTexture : white, clampSampler}};
+        SDL_BindGPUFragmentSamplers(pass, 0, bindings, 4);
         SDL_DrawGPUPrimitives(pass, 6, 1, 0, 0);
     }
 
@@ -1463,12 +1567,15 @@ private:
     SDL_GPUTexture* white = nullptr;
     SDL_GPUTexture* cube = nullptr;
     SDL_GPUTexture* shadow = nullptr;
+    SDL_GPUTexture* bloomTexture = nullptr;
     SDL_GPUTexture* maskTexture = nullptr;
     SDL_GPUTexture* captureTexture = nullptr;
     glm::uvec2 captureDimensions{};
-    SDL_GPUGraphicsPipeline* skyPipeline = nullptr;
     SDL_GPUGraphicsPipeline* shadowPipeline = nullptr;
-    SDL_GPUGraphicsPipeline* worldPipelines[4][3][2]{};
+    SDL_GPUGraphicsPipeline* bloomPipeline = nullptr;
+    glm::vec4 bloomSettings{};
+    ScenePipelines mainPipelines, mapPipelines;
+    SDL_GPUTextureFormat worldFormat = sceneFormat;
     SDL_GPUTextureFormat outputFormat = SDL_GPU_TEXTUREFORMAT_INVALID;
     OutputPipelines output;
     Target mainTarget, mapTarget;

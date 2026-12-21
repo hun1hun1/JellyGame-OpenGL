@@ -704,6 +704,19 @@ glm::vec3 PhysicsWorld::BodyOffset(const std::string& id) const
         Glm(found->second.actor->getGlobalPose().p - found->second.initial.p);
 }
 
+glm::mat4 PhysicsWorld::BodyTransform(const std::string& id) const
+{
+    const auto found = impl->moving.find(id);
+    if (found == impl->moving.end()) {
+        return glm::mat4(1);
+    }
+    const auto& body = found->second;
+    const auto delta = body.actor->getGlobalPose() * body.initial.getInverse();
+    auto transform = glm::mat4_cast(glm::quat(delta.q.w, delta.q.x, delta.q.y, delta.q.z));
+    transform[3] = glm::vec4(Glm(delta.p), 1);
+    return transform;
+}
+
 const std::vector<Jelly>& PhysicsWorld::GetJellies() const
 {
     return impl->jellies;

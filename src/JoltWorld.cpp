@@ -991,6 +991,20 @@ glm::vec3 PhysicsWorld::BodyOffset(const std::string& id) const
         impl->ReadPose(found->second.actor).position - found->second.initial.position;
 }
 
+glm::mat4 PhysicsWorld::BodyTransform(const std::string& id) const
+{
+    const auto found = impl->moving.find(id);
+    if (found == impl->moving.end()) {
+        return glm::mat4(1);
+    }
+    const auto& body = found->second;
+    const auto pose = impl->ReadPose(body.actor);
+    const auto rotation = pose.rotation * glm::conjugate(body.initial.rotation);
+    auto transform = glm::mat4_cast(rotation);
+    transform[3] = glm::vec4(pose.position - rotation * body.initial.position, 1);
+    return transform;
+}
+
 const std::vector<Jelly>& PhysicsWorld::GetJellies() const
 {
     return impl->jellies;

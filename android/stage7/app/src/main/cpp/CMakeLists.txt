@@ -45,5 +45,5 @@ if(JELLYGAME_PROFILE_BUILD)
     target_link_libraries(main PRIVATE android)
 endif()
 target_include_directories(main SYSTEM PRIVATE "${STAGE7_DEPENDENCIES}")
-target_link_libraries(main PRIVATE JellyGameWorld JellyGamePresentation SDL3::SDL3 log)
+target_link_libraries(main PRIVATE JellyGameWorld JellyGamePresentation SDL3::SDL3 log vulkan)
 

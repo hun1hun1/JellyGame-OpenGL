@@ -258,17 +258,19 @@
                         <li class="step branch-through">
                             <h3>메인 카메라</h3>
                             <p><code>DrawShadow()</code> → <code>DrawWorld()</code></p>
-                            <p>그림자 맵과 <code>mainTarget</code> 생성</p>
+                            <p>S22 80%에서 1024² D16 그림자와 1872×864 B10G11R11 월드 사용</p>
+                            <p>포맷 지원 조건을 충족하지 못하면 RGBA16F 사용</p>
                         </li>
                         <li class="step branch-through">
                             <h3>미니맵 카메라</h3>
                             <p><code>MapCamera()</code> → <code>DrawWorld()</code> <span>(갱신 조건 충족 시)</span></p>
-                            <p>메인 카메라의 그림자 맵 재사용</p>
+                            <p>메인의 그림자 맵으로 256² RGBA8 미니맵을 20Hz로 갱신</p>
                         </li>
                         <li class="step branch-through">
                             <h3>후처리 및 미니맵 합성</h3>
-                            <p><code>DrawComposite()</code></p>
-                            <p><code>composite.frag</code> → SPIR-V</p>
+                            <p><code>DrawBloom()</code> → <code>DrawComposite()</code></p>
+                            <p>월드 가로·세로 절반에서 3×3 Bloom 필터를 적용하고 최종 출력에서 합성</p>
+                            <p><code>bloom.frag</code> · <code>composite.frag</code> → SPIR-V</p>
                         </li>
                         <li class="step branch-end">
                             <h3>UI 그리기</h3>

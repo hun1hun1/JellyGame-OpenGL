@@ -2,6 +2,7 @@
 layout(set = 2, binding = 0) uniform sampler2D sceneTexture;
 layout(set = 2, binding = 1) uniform sampler2D minimapTexture;
 layout(set = 2, binding = 2) uniform sampler2D maskTexture;
+layout(set = 2, binding = 3) uniform sampler2D bloomTexture;
 layout(location = 0) in vec2 uv;
 layout(location = 0) out vec4 color;
 layout(std140, set = 3, binding = 0) uniform Composite {
@@ -33,16 +34,7 @@ void main()
     vec2 imageUv = vec2(uv.x, 1.0 - uv.y);
     vec3 scene = texture(sceneTexture, imageUv).rgb;
     if (bloom.y > 0.0) {
-        vec2 radius = (2.0 + bloom.z * 6.0) / vec2(textureSize(sceneTexture, 0));
-        vec3 glow = vec3(0);
-        for (int x = -1; x <= 1; ++x) {
-            for (int y = -1; y <= 1; ++y) {
-                vec3 texel = texture(sceneTexture, imageUv + vec2(x, y) * radius).rgb;
-                float strength = max(max(texel.r, texel.g), texel.b);
-                glow += texel * max(0.0, strength - bloom.x) / max(strength, 0.001);
-            }
-        }
-        scene += glow * (bloom.y / 9.0);
+        scene += texture(bloomTexture, imageUv).rgb * bloom.y;
     }
     if (vignette.z > 0.0) {
         vec2 offset = abs(uv - vignette.xy) * vignette.z;

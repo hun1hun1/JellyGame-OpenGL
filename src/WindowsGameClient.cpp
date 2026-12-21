@@ -483,7 +483,7 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
             auto mesh = item.draw.mesh;
             if (comparison == nullptr) {
                 if (!item.bodyId.empty()) {
-                    model[3] += glm::vec4(game.GetPhysics().BodyOffset(item.bodyId), 0);
+                    model = game.GetPhysics().BodyTransform(item.bodyId) * model;
                 }
                 if (item.scale) {
                     model[3].y -= status.scaleDepth;
