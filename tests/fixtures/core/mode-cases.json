@@ -1,0 +1,96 @@
+{
+  "sources": {
+    "server": {
+      "repo": "whalsgurdlsep/JellyPang",
+      "commit": "ef9223c2e42d439fc206db676ed15f2f5c55540d",
+      "file": "WebsocketServer/WebsocketServer/Services/JellyMultiplayerService.cs"
+    },
+    "webBridge": {
+      "repo": "whalsgurdlsep/JellyPang",
+      "commit": "ef9223c2e42d439fc206db676ed15f2f5c55540d",
+      "file": "WebsocketServer/WebsocketServer/wwwroot/jelly-mp-bridge.js"
+    },
+    "web": {
+      "repo": "SeongwanChoi/JellyGameWeb",
+      "commit": "4e9955e7d3a4c9cdce47b28b64d62c4a8b7385d2",
+      "file": "src/engine/Rules.ts",
+      "lines": "543-551"
+    }
+  },
+  "classic": {
+    "source": [
+      "HandlePlayerClearedAsync",
+      "BuildRoomSnapshotLocked"
+    ],
+    "targetColor": "Red",
+    "targetScaleLevel": 1,
+    "expected": [
+      "keyboard",
+      "recorded"
+    ],
+    "cpp": "ClassicHostReplayTest"
+  },
+  "eat_battle": {
+    "source": [
+      "ProcessEatBattleCollisionsLocked",
+      "applyMode2InverseSpeed"
+    ],
+    "scale": 2,
+    "ratio": 1.12,
+    "kill": 500,
+    "respawnMs": 3000,
+    "shieldMs": 3500,
+    "speedAt10": 0.7961783439490446,
+    "cpp": "ModeRulesTest/Battle"
+  },
+  "survival": {
+    "source": [
+      "ComputeSurvivalPattern",
+      "ProcessSurvivalTickLocked",
+      "TryConsumeSurvivalJellyLocked",
+      "ApplySurvivalFallLocked"
+    ],
+    "tiers": [
+      [
+        5000,
+        1600,
+        6
+      ],
+      [
+        3800,
+        1350,
+        8
+      ],
+      [
+        2800,
+        1100,
+        10
+      ],
+      [
+        2000,
+        900,
+        12
+      ],
+      [
+        1400,
+        750,
+        14
+      ]
+    ],
+    "pickupCount": 2,
+    "level": 2,
+    "points": 200,
+    "fallY": -12.5,
+    "cpp": "ModeRulesTest/Survival"
+  },
+  "color_paint": {
+    "source": [
+      "ProcessColorPaintTickLocked",
+      "BuildRoomSnapshotLocked"
+    ],
+    "radius": 3.3,
+    "height": 4.5,
+    "points": 100,
+    "cpp": "ModeRulesTest/Paint"
+  }
+}

@@ -5,6 +5,8 @@
 #include "MatchRules.h"
 
 namespace StageTwo {
+Rules ReadRules(const StageAsset::Json& source);
+
 struct Input {
     glm::vec2 axes{};
     Commands commands{};

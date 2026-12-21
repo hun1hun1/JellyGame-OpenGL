@@ -4,6 +4,8 @@
 
 #include <cstddef>
 #include <random>
+#include <set>
+#include <string>
 #include <vector>
 
 namespace StageThree {
@@ -39,13 +41,14 @@ class MilkContact {
 public:
     explicit MilkContact(double respawnSeconds) : respawnSeconds(respawnSeconds) {}
     bool Advance(double seconds);
-    MilkEvent Touch(bool overlaps, bool canShrink);
+    MilkEvent Touch(bool overlaps, bool canShrink, const std::string& id = {});
+    void Forget(const std::string& id) { stepping.erase(id); }
     bool IsVisible() const { return remaining <= 0; }
-    bool IsStepping() const { return stepping; }
+    bool IsStepping(const std::string& id = {}) const { return stepping.count(id) != 0; }
 
 private:
     double respawnSeconds, remaining = 0;
-    bool stepping = false;
+    std::set<std::string> stepping;
 };
 
 class FluidFlow {

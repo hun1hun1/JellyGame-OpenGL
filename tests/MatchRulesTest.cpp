@@ -51,6 +51,9 @@ Rules TestRules()
 
 void CheckAbsorption()
 {
+    Jelly contested;
+    Require(contested.Begin("a") && !contested.Begin("b") && contested.targetPlayerId == "a",
+        "A later candidate must not steal an active reservation.");
     Jelly jelly;
     jelly.position = {3, 0, 0};
     Require(jelly.Begin() && !jelly.Begin(), "An edible can start only once.");

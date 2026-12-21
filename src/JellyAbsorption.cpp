@@ -3,11 +3,12 @@
 #include <algorithm>
 
 namespace StageTwo {
-bool Jelly::Begin()
+bool Jelly::Begin(const std::string& playerId)
 {
     if (absorbing || consumed) {
         return false;
     }
+    targetPlayerId = playerId;
     absorbing = trigger = true;
     aiEnabled = gravityEnabled = false;
     walking = false;

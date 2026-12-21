@@ -2,6 +2,8 @@
 
 #include "MatchRules.h"
 
+#include <string>
+
 namespace StageTwo {
 struct Jelly {
     ColorType type = ColorType::None;
@@ -14,7 +16,8 @@ struct Jelly {
     bool absorbing = false, consumed = false;
     bool aiEnabled = true, gravityEnabled = true, trigger = false;
 
-    bool Begin();
+    std::string id, targetPlayerId;
+    bool Begin(const std::string& playerId = {});
     void FixedUpdate(float seconds, glm::vec3 target, float topSpeed, float duration);
     bool Stay(std::size_t otherCollider, float seconds, float duration);
     bool IsConsumed() const { return consumed; }

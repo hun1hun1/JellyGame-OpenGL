@@ -223,6 +223,7 @@ void Replay::Tick(int frames, const Input& input, double seconds, bool suspendTi
         elapsed += seconds;
         game.Advance(seconds, input, suspendTimer);
     }
+    Value("timing", "fixed_steps", static_cast<long long>(game.GetFixedSteps()));
 }
 
 void Replay::VerifyController(const ContentSource& content)

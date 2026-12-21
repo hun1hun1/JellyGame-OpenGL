@@ -126,7 +126,44 @@ struct MovingActor {
     Pose initial;
 };
 
+struct Character final : JPH::CharacterContactListener {
+    void Observe(const JPH::CharacterContact& contact)
+    {
+        hits.insert(contact.mBodyB);
+        hitCeiling |= contact.mContactNormal.GetY() < -0.5f;
+    }
+
+    void OnContactAdded(const JPH::CharacterVirtual* source, const JPH::CharacterContact& contact,
+        JPH::CharacterContactSettings& settings) override
+    {
+        settings.mCanReceiveImpulses = false;
+        if (moving && source == player.get()) {
+            Observe(contact);
+        }
+    }
+
+    void OnContactPersisted(const JPH::CharacterVirtual* source, const JPH::CharacterContact& contact,
+        JPH::CharacterContactSettings& settings) override
+    {
+        OnContactAdded(source, contact, settings);
+    }
+
+    float scale = 1;
+    bool onScale = false, supportedByScale = false, moving = false, hitCeiling = false;
+    std::set<JPH::BodyID> hits;
+    EventSink report;
+    std::unique_ptr<JPH::CharacterVirtual> player;
+};
+
+struct Reservation {
+    Jelly original;
+    Pose pose;
+    JPH::EMotionType motion;
+    JPH::Vec3 angular;
+};
+
 struct JellyActor {
+    std::unique_ptr<Reservation> reservation;
     JPH::BodyID actor;
     std::vector<ShapeGeometry> shapes;
     float speed = 30, duration = 0.6f;
@@ -156,7 +193,7 @@ struct ChocolateVolume {
 struct PuddingVolume {
     ShapeGeometry shape;
     float duration, elapsed = -1;
-    bool touching = false;
+    std::set<std::string> touching;
 };
 
 Shape RequireShape(JPH::ShapeSettings::ShapeResult result, const std::string& id)
@@ -195,7 +232,7 @@ public:
 };
 }
 
-struct PhysicsWorld::Impl : JPH::CharacterContactListener {
+struct PhysicsWorld::Impl {
     Impl(const ContentSource& content, const Json& source, EventSink report, std::uint32_t seed,
         std::unique_ptr<WorldResources> resources)
         : library(GetJoltLibrary()), allocator(16 * 1024 * 1024), jobs(2048),
@@ -231,7 +268,7 @@ struct PhysicsWorld::Impl : JPH::CharacterContactListener {
             UnitySpace::ConvertRotation(Rotation(source.at("playerRotation"))), glm::vec3(1));
         playerTrigger = CookMesh(mesh, glm::inverse(model) * ModelMatrix(mesh.at("localToWorld")), true);
         const auto& config = source.at("playerCollider");
-        originalScale = playerScale = source.at("playerScale").get<float>();
+        originalScale = source.at("playerScale").get<float>();
         baseRadius = config.at("radius");
         baseHeight = config.at("height");
         stepOffset = config.at("step");
@@ -239,10 +276,12 @@ struct PhysicsWorld::Impl : JPH::CharacterContactListener {
         minimumMove = config.at("minimumMove");
         center = WorldVector(config.at("center"));
         slope = config.at("slope");
-        CreatePlayer(spawn);
+        auto& local = characters[""];
+        local.report = this->report;
+        CreatePlayer(local, spawn, originalScale);
     }
 
-    void CreatePlayer(glm::vec3 position)
+    void CreatePlayer(Character& character, glm::vec3 position, float playerScale)
     {
         const auto radius = baseRadius * playerScale;
         const auto halfCylinder = std::max(0.0f, (baseHeight * 0.5f - baseRadius) * playerScale);
@@ -255,8 +294,11 @@ struct PhysicsWorld::Impl : JPH::CharacterContactListener {
         config.mPredictiveContactDistance = std::max(0.04f, config.mCharacterPadding);
         config.mMaxStrength = 0;
         config.mEnhancedInternalEdgeRemoval = true;
-        player = std::make_unique<JPH::CharacterVirtual>(&config, Jolt(position), JPH::Quat::sIdentity(), &physics);
-        player->SetListener(this);
+        character.player = std::make_unique<JPH::CharacterVirtual>(&config, Jolt(position), JPH::Quat::sIdentity(), &physics);
+        character.player->SetListener(&character);
+        character.scale = playerScale;
+        character.hits.clear();
+        character.hitCeiling = character.supportedByScale = false;
     }
 
     Shape CookMesh(const Json& source, const glm::mat4& transform, bool convex)
@@ -475,44 +517,47 @@ struct PhysicsWorld::Impl : JPH::CharacterContactListener {
         }
     }
 
-    void ObserveCharacterContact(const JPH::CharacterContact& contact)
+    void StartAbsorption(std::size_t index, const std::string& id)
     {
-        characterHits.insert(contact.mBodyB);
-        hitCeiling |= contact.mContactNormal.GetY() < -0.5f;
-    }
-
-    void OnContactAdded(const JPH::CharacterVirtual*, const JPH::CharacterContact& contact,
-        JPH::CharacterContactSettings& settings) override
-    {
-        settings.mCanReceiveImpulses = false;
-        if (movingPlayer) {
-            ObserveCharacterContact(contact);
-        }
-    }
-
-    void OnContactPersisted(const JPH::CharacterVirtual* character, const JPH::CharacterContact& contact,
-        JPH::CharacterContactSettings& settings) override
-    {
-        OnContactAdded(character, contact, settings);
-    }
-
-    void StartAbsorption(std::size_t index)
-    {
-        if (!jellies[index].Begin()) {
+        auto& jelly = jellies[index];
+        auto& entry = jellyActors[index];
+        if (!entry.inScene || jelly.absorbing || jelly.consumed) {
             return;
         }
-        const auto actor = jellyActors[index].actor;
+        const auto actor = entry.actor;
+        if (!id.empty()) {
+            entry.reservation = std::make_unique<Reservation>(Reservation{
+                jelly, ReadPose(actor), Bodies().GetMotionType(actor), Bodies().GetAngularVelocity(actor)});
+        }
+        jelly.Begin(id);
         DisableGravity(actor, 0.05f);
         Bodies().SetLinearAndAngularVelocity(actor, JPH::Vec3::sZero(), JPH::Vec3::sZero());
         Bodies().SetObjectLayer(actor, absorptionLayer);
-        if (report) {
-            report("AbsorptionStarted", index);
+        const auto& notify = characters.at(id).report;
+        if (notify) {
+            notify("AbsorptionStarted", index);
         }
+    }
+
+    void CancelAbsorption(std::size_t index)
+    {
+        auto& entry = jellyActors[index];
+        auto saved = std::move(entry.reservation);
+        auto& jelly = jellies[index];
+        jelly = std::move(saved->original);
+        const auto actor = entry.actor;
+        Bodies().SetObjectLayer(actor, dynamicLayer);
+        Bodies().SetGravityFactor(actor, jelly.gravityEnabled ? 1.0f : 0.0f);
+        SetDamping(actor, entry.fluids.empty() ? 0.05f : chocolate[entry.fluids.front()].viscosity);
+        Bodies().SetMotionType(actor, saved->motion, JPH::EActivation::Activate);
+        PlaceBody(actor, saved->pose);
+        Bodies().SetLinearAndAngularVelocity(actor, Jolt(jelly.velocity), saved->angular);
     }
 
     void AddJelly(const Json& source, std::optional<glm::vec3> placement = {}, int visualTemplate = -1)
     {
         Jelly jelly;
+        jelly.id = placement ? "spawn-" + std::to_string(jellies.size()) : source.at("id").get<std::string>();
         jelly.type = static_cast<ColorType>(source.at("type").get<int>());
         const auto authored = WorldVector(source.at("position"));
         jelly.position = placement.value_or(authored);
@@ -682,31 +727,34 @@ struct PhysicsWorld::Impl : JPH::CharacterContactListener {
         }
     }
 
-    void PlayerMapContacts(const ShapeGeometry& playerMesh, float scale, Session& game)
+    void PlayerMapContacts(const std::string& id, const ShapeGeometry& playerMesh, float scale, Session& game)
     {
+        const auto& notify = characters.at(id).report;
         for (std::size_t index = 0; index < milk.size(); ++index) {
             auto& volume = milk[index];
             const auto event = volume.contact.Touch(volume.contact.IsVisible() &&
-                Overlaps(volume.shape, playerMesh, scale), game.GetState().level > 1);
+                Overlaps(volume.shape, playerMesh, scale), game.GetState().level > 1, id);
             if (event == MilkEvent::Consumed) {
                 game.DrinkMilk();
-                if (report) {
-                    report("MilkHidden", index);
+                if (notify) {
+                    notify("MilkHidden", index);
                 }
-            } else if (report && event != MilkEvent::None) {
-                report(event == MilkEvent::Entered ? "MilkStepEnter" : "MilkStepExit", index);
+            } else if (notify && event != MilkEvent::None) {
+                notify(event == MilkEvent::Entered ? "MilkStepEnter" : "MilkStepExit", index);
             }
         }
         for (std::size_t index = 0; index < pudding.size(); ++index) {
             auto& volume = pudding[index];
             const bool overlaps = Overlaps(volume.shape, playerMesh, scale);
-            if (overlaps && !volume.touching) {
+            if (overlaps && volume.touching.insert(id).second) {
                 volume.elapsed = 0;
-                if (report) {
-                    report("PuddingWiggle", index);
+                if (notify) {
+                    notify("PuddingWiggle", index);
                 }
             }
-            volume.touching = overlaps;
+            if (!overlaps) {
+                volume.touching.erase(id);
+            }
         }
     }
 
@@ -722,16 +770,16 @@ struct PhysicsWorld::Impl : JPH::CharacterContactListener {
     std::unique_ptr<WorldResources> resources;
     EventSink report;
     glm::vec3 spawn, center{};
-    float pushPower, originalScale = 1, playerScale = 1, baseRadius = 0, baseHeight = 0;
+    float pushPower, originalScale = 1, baseRadius = 0, baseHeight = 0;
     float stepOffset = 0, skinWidth = 0, minimumMove = 0, slope = 0, scaleDepth = 0;
-    bool onScale = false, supportedByScale = false;
-    bool movingPlayer = false, hitCeiling = false;
+    std::map<int, JPH::BodyID> tiles;
+    std::map<std::string, Character> characters;
+    std::map<std::size_t, std::set<std::string>> candidates;
     Shape playerTrigger;
     ShapeGeometry scaleTrigger;
-    std::unique_ptr<JPH::CharacterVirtual> player;
     std::vector<MovingActor> scaleBodies;
     std::map<std::string, MovingActor> moving;
-    std::set<JPH::BodyID> scaleActors, pushables, characterHits;
+    std::set<JPH::BodyID> scaleActors, pushables;
     std::map<JPH::BodyID, Pose> offsets;
     std::map<JPH::BodyID, std::size_t> jellyIndices;
     std::map<std::string, std::pair<JPH::BodyID, ShapeGeometry>> worldShapes;
@@ -776,39 +824,151 @@ void PhysicsWorld::Restart(std::uint32_t seed)
     impl = std::make_unique<Impl>(content, source, report, seed, std::move(resources));
 }
 
+bool PhysicsWorld::AddPlayer(const std::string& id, EventSink events)
+{
+    if (id.empty() || impl->characters.count(id)) {
+        return false;
+    }
+    auto& character = impl->characters[id];
+    character.report = std::move(events);
+    try {
+        impl->CreatePlayer(character, impl->spawn, impl->originalScale);
+    } catch (...) {
+        impl->characters.erase(id);
+        throw;
+    }
+    impl->characters.erase("");
+    return true;
+}
+
+bool PhysicsWorld::RemovePlayer(const std::string& id)
+{
+    if (id.empty() || !impl->characters.count(id)) {
+        return false;
+    }
+    for (auto& [index, ids] : impl->candidates) {
+        ids.erase(id);
+    }
+    for (std::size_t index = 0; index < impl->jellies.size(); ++index) {
+        const auto& jelly = impl->jellies[index];
+        if (jelly.absorbing && jelly.targetPlayerId == id) {
+            impl->CancelAbsorption(index);
+        }
+    }
+    for (auto& volume : impl->milk) {
+        volume.contact.Forget(id);
+    }
+    for (auto& volume : impl->pudding) {
+        volume.touching.erase(id);
+    }
+    impl->characters.erase(id);
+    return true;
+}
+
+void PhysicsWorld::DiscardCandidates()
+{
+    impl->candidates.clear();
+}
+
+void PhysicsWorld::SetTile(int id, glm::vec3 center, bool enabled)
+{
+    auto& bodies = impl->Bodies();
+    const auto found = impl->tiles.find(id);
+    if (found == impl->tiles.end()) {
+        const auto shape = RequireShape(JPH::BoxShapeSettings(JPH::Vec3(5, 0.5f, 5)).Create(), "survival tile");
+        const auto actor = impl->MakeBody({ShapeGeometry{shape, {}}}, {center - glm::vec3(0, 0.5f, 0)},
+            JPH::EMotionType::Static, terrainLayer, 0, "survival tile");
+        impl->tiles.emplace(id, actor);
+        if (!enabled) {
+            bodies.RemoveBody(actor);
+        }
+    } else if (enabled != bodies.IsAdded(found->second)) {
+        if (enabled) {
+            bodies.AddBody(found->second, JPH::EActivation::DontActivate);
+        } else {
+            bodies.RemoveBody(found->second);
+        }
+    }
+}
+
+bool PhysicsWorld::TileEnabled(int id) const
+{
+    return impl->Bodies().IsAdded(impl->tiles.at(id));
+}
+
+void PhysicsWorld::ResolveAbsorptions()
+{
+    // Trial rule: shortest distance after movement, then the stable player ID.
+    for (const auto& [index, ids] : impl->candidates) {
+        std::optional<std::pair<float, std::string>> winner;
+        for (const auto& id : ids) {
+            const auto delta = PlayerPosition(id) - impl->jellies.at(index).position;
+            const auto candidate = std::make_pair(glm::dot(delta, delta), id);
+            if (!winner || candidate < *winner) {
+                winner = candidate;
+            }
+        }
+        if (winner) {
+            impl->StartAbsorption(index, winner->second);
+        }
+    }
+    impl->candidates.clear();
+}
+
 glm::vec3 PhysicsWorld::PlayerPosition() const
 {
-    return Glm(impl->player->GetPosition());
+    return PlayerPosition("");
+}
+
+glm::vec3 PhysicsWorld::PlayerPosition(const std::string& id) const
+{
+    return Glm(impl->characters.at(id).player->GetPosition());
 }
 
 void PhysicsWorld::PlacePlayer(glm::vec3 position)
 {
-    impl->player->SetPosition(Jolt(position));
-    impl->player->SetLinearVelocity(JPH::Vec3::sZero());
-    impl->player->RefreshContacts({}, CharacterLayers{}, {}, {}, impl->allocator);
-    impl->supportedByScale = false;
+    PlacePlayer("", position);
+}
+
+void PhysicsWorld::PlacePlayer(const std::string& id, glm::vec3 position)
+{
+    auto& character = impl->characters.at(id);
+    character.player->SetPosition(Jolt(position));
+    character.player->SetLinearVelocity(JPH::Vec3::sZero());
+    character.player->RefreshContacts({}, CharacterLayers{}, {}, {}, impl->allocator);
+    character.supportedByScale = false;
 }
 
 void PhysicsWorld::SetPlayerScale(float scale)
 {
-    if (impl->playerScale != scale) {
-        const auto position = PlayerPosition();
-        impl->playerScale = scale;
-        impl->CreatePlayer(position);
-        impl->player->RefreshContacts({}, CharacterLayers{}, {}, {}, impl->allocator);
+    SetPlayerScale("", scale);
+}
+
+void PhysicsWorld::SetPlayerScale(const std::string& id, float scale)
+{
+    auto& character = impl->characters.at(id);
+    if (character.scale != scale) {
+        impl->CreatePlayer(character, PlayerPosition(id), scale);
+        character.player->RefreshContacts({}, CharacterLayers{}, {}, {}, impl->allocator);
     }
 }
 
 MoveResult PhysicsWorld::MovePlayer(glm::vec3 delta, float seconds)
 {
+    return MovePlayer("", delta, seconds);
+}
+
+MoveResult PhysicsWorld::MovePlayer(const std::string& id, glm::vec3 delta, float seconds)
+{
+    auto& character = impl->characters.at(id);
     const CpuWorkScope cpuWork("cpu_jolt_character");
     using namespace JPH;
     if (seconds <= 0 || glm::dot(delta, delta) < impl->minimumMove * impl->minimumMove) {
-        return {PlayerPosition(), impl->player->IsSupported(), false};
+        return {PlayerPosition(id), character.player->IsSupported(), false};
     }
-    auto& player = *impl->player;
+    auto& player = *character.player;
     CharacterVirtual::ExtendedUpdateSettings steps;
-    const auto stepHeight = impl->stepOffset * impl->playerScale;
+    const auto stepHeight = impl->stepOffset * character.scale;
     steps.mWalkStairsStepUp = JPH::Vec3(0, stepHeight, 0);
     steps.mStickToFloorStepDown = delta.y <= 0 ? -steps.mWalkStairsStepUp : JPH::Vec3::sZero();
     auto displacement = delta;
@@ -824,23 +984,23 @@ MoveResult PhysicsWorld::MovePlayer(glm::vec3 delta, float seconds)
     }
     player.SetLinearVelocity(Jolt(displacement / seconds));
     // Stair snapping can replace the final contact list after the capsule first hits a body.
-    impl->characterHits.clear();
-    impl->hitCeiling = false;
-    impl->movingPlayer = true;
+    character.hits.clear();
+    character.hitCeiling = false;
+    character.moving = true;
     player.ExtendedUpdate(seconds, JPH::Vec3::sZero(), steps, {}, CharacterLayers{}, {}, {}, impl->allocator);
-    impl->movingPlayer = false;
+    character.moving = false;
     const auto grounded = player.GetGroundState() == CharacterBase::EGroundState::OnGround;
-    impl->supportedByScale = grounded && impl->scaleActors.count(player.GetGroundBodyID()) != 0;
+    character.supportedByScale = grounded && impl->scaleActors.count(player.GetGroundBodyID()) != 0;
     const auto direction = glm::normalize(delta);
     const glm::vec3 horizontal(direction.x, 0, direction.z);
     for (const auto& contact : player.GetActiveContacts()) {
         if (contact.mHadCollision && !contact.mWasDiscarded) {
             AddCpuWorkCount(CpuWorkCounter::PlayerContacts);
-            impl->ObserveCharacterContact(contact);
+            character.Observe(contact);
         }
     }
     std::set<std::size_t> touched;
-    for (const auto actor : impl->characterHits) {
+    for (const auto actor : character.hits) {
         const auto jelly = impl->jellyIndices.find(actor);
         if (jelly != impl->jellyIndices.end()) {
             touched.insert(jelly->second);
@@ -848,20 +1008,23 @@ MoveResult PhysicsWorld::MovePlayer(glm::vec3 delta, float seconds)
         if (direction.y >= -0.3f && glm::dot(horizontal, horizontal) > 0 &&
             impl->pushables.count(actor)) {
             impl->Bodies().AddImpulse(actor, Jolt(horizontal * impl->pushPower));
-            if (impl->report) {
-                impl->report("SpherePushed", 0);
+            if (character.report) {
+                character.report("SpherePushed", 0);
             }
         }
     }
     for (const auto index : touched) {
-        impl->StartAbsorption(index);
+        if (id.empty()) {
+            impl->StartAbsorption(index, id);
+        } else {
+            impl->candidates[index].insert(id);
+        }
     }
-    return {PlayerPosition(), grounded, delta.y > 0 && impl->hitCeiling};
+    return {PlayerPosition(id), grounded, delta.y > 0 && character.hitCeiling};
 }
 
 void PhysicsWorld::PreparePhysics(float seconds)
 {
-    const auto target = PlayerPosition();
     auto& bodies = impl->Bodies();
     if (impl->navigation) {
         impl->PrepareAgentNeighborCandidates();
@@ -879,6 +1042,7 @@ void PhysicsWorld::PreparePhysics(float seconds)
             continue;
         }
         jelly.position = impl->ReadPose(entry.actor).position;
+        const auto target = jelly.absorbing ? PlayerPosition(jelly.targetPlayerId) : glm::vec3(0);
         jelly.FixedUpdate(seconds, target, entry.speed, entry.duration);
         if (candidate) {
             // Later agents in this step see the same freshly read position as the jelly list.
@@ -948,25 +1112,44 @@ void PhysicsWorld::SetScaleDepth(float depth)
 
 void PhysicsWorld::DispatchContacts(float seconds, glm::quat playerRotation, Session& game)
 {
-    const float scale = impl->playerScale / impl->originalScale;
-    const ShapeGeometry playerMesh{impl->playerTrigger, {PlayerPosition(), glm::normalize(playerRotation)}};
-    const bool onScale = Overlaps(impl->scaleTrigger, playerMesh, scale,
-        impl->supportedByScale ? impl->player->GetCharacterPadding() : 0);
-    if (onScale != impl->onScale) {
-        game.ContactScale(1, onScale);
-        impl->onScale = onScale;
+    DispatchContacts("", seconds, playerRotation, game);
+}
+
+void PhysicsWorld::DispatchEnvironmentContacts()
+{
+    if (impl->chocolate.empty()) {
+        return;
     }
-    impl->PlayerMapContacts(playerMesh, scale, game);
+    for (std::size_t index = 0; index < impl->jellies.size(); ++index) {
+        auto& entry = impl->jellyActors[index];
+        if (entry.inScene && !entry.reservation) {
+            impl->ChocolateContacts(impl->jellies[index], entry, index);
+        }
+    }
+}
+
+void PhysicsWorld::DispatchContacts(const std::string& id, float seconds, glm::quat playerRotation, Session& game, bool useScale)
+{
+    auto& character = impl->characters.at(id);
+    const float scale = character.scale / impl->originalScale;
+    const ShapeGeometry playerMesh{impl->playerTrigger, {PlayerPosition(id), glm::normalize(playerRotation)}};
+    const bool onScale = useScale && Overlaps(impl->scaleTrigger, playerMesh, scale,
+        character.supportedByScale ? character.player->GetCharacterPadding() : 0);
+    if (onScale != character.onScale) {
+        game.ContactScale(1, onScale);
+        character.onScale = onScale;
+    }
+    impl->PlayerMapContacts(id, playerMesh, scale, game);
     for (std::size_t index = 0; index < impl->jellies.size(); ++index) {
         auto& jelly = impl->jellies[index];
         auto& entry = impl->jellyActors[index];
         if (!entry.inScene) {
             continue;
         }
-        if (!impl->chocolate.empty()) {
+        if (id.empty() && !impl->chocolate.empty()) {
             impl->ChocolateContacts(jelly, entry, index);
         }
-        if (!jelly.absorbing) {
+        if (!jelly.absorbing || jelly.targetPlayerId != id) {
             continue;
         }
         const auto pose = impl->ReadPose(entry.actor);
@@ -977,6 +1160,7 @@ void PhysicsWorld::DispatchContacts(float seconds, glm::quat playerRotation, Ses
                 impl->Bodies().DestroyBody(entry.actor);
                 impl->jellyIndices.erase(entry.actor);
                 impl->offsets.erase(entry.actor);
+                entry.reservation.reset();
                 entry.inScene = false;
                 break;
             }
@@ -1051,8 +1235,13 @@ bool PhysicsWorld::RendererHidden(const std::string& id) const
 
 bool PhysicsWorld::IsSteppingMilk() const
 {
-    return std::any_of(impl->milk.begin(), impl->milk.end(), [](const MilkVolume& volume) {
-        return volume.contact.IsStepping();
+    return IsSteppingMilk("");
+}
+
+bool PhysicsWorld::IsSteppingMilk(const std::string& id) const
+{
+    return std::any_of(impl->milk.begin(), impl->milk.end(), [&](const MilkVolume& volume) {
+        return volume.contact.IsStepping(id);
     });
 }
 

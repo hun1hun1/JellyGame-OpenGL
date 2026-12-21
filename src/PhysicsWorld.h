@@ -22,6 +22,23 @@ public:
     PhysicsWorld& operator=(const PhysicsWorld&) = delete;
     void Restart(std::uint32_t seed);
 
+#ifdef JELLYGAME_MULTIPLAYER
+    // An empty ID is reserved for the offline character.
+    bool AddPlayer(const std::string& id, EventSink events = {});
+    bool RemovePlayer(const std::string& id);
+    glm::vec3 PlayerPosition(const std::string& id) const;
+    void PlacePlayer(const std::string& id, glm::vec3 position);
+    void SetPlayerScale(const std::string& id, float scale);
+    MoveResult MovePlayer(const std::string& id, glm::vec3 delta, float seconds);
+    void ResolveAbsorptions();
+    void DiscardCandidates();
+    void SetTile(int id, glm::vec3 center, bool enabled);
+    bool TileEnabled(int id) const;
+    void DispatchEnvironmentContacts();
+    void DispatchContacts(const std::string& id, float seconds, glm::quat rotation, Session& game, bool useScale = true);
+    bool IsSteppingMilk(const std::string& id) const;
+#endif
+
     MoveResult MovePlayer(glm::vec3 delta, float seconds);
     void PlacePlayer(glm::vec3 position);
     void SetPlayerScale(float scale);

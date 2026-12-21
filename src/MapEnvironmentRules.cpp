@@ -106,16 +106,17 @@ bool MilkContact::Advance(double seconds)
     return false;
 }
 
-MilkEvent MilkContact::Touch(bool overlaps, bool canShrink)
+MilkEvent MilkContact::Touch(bool overlaps, bool canShrink, const std::string& id)
 {
     overlaps = overlaps && IsVisible();
-    if (overlaps == stepping) {
+    if (overlaps == IsStepping(id)) {
         return MilkEvent::None;
     }
-    stepping = overlaps;
-    if (!stepping) {
+    if (!overlaps) {
+        stepping.erase(id);
         return MilkEvent::Exited;
     }
+    stepping.insert(id);
     if (!canShrink) {
         return MilkEvent::Entered;
     }

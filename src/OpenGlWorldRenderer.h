@@ -8,6 +8,7 @@ struct Item {
     const StageRender::MeshBuffer* mesh;
     glm::mat4 model;
     bool player = false;
+    glm::vec3 playerTint{1};
 };
 
 struct Frame {

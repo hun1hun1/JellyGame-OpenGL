@@ -1,0 +1,99 @@
+#include "WorldView.h"
+
+#include <algorithm>
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+using namespace StageFive;
+using StageAsset::Json;
+
+void Require(bool condition, const char* reason)
+{
+    if (!condition) {
+        throw std::runtime_error(reason);
+    }
+}
+
+void Verify(const Json& scene, Json recording)
+{
+    SnapshotPlayback playback(recording, scene);
+    const auto& view = playback.View();
+    const auto first = JellyCore::ReadSnapshot(recording.at("snapshots").front());
+    Require(view.tick == 0 && view.player.id == "me" && view.others.size() == 1 &&
+        view.others.front().id == "other", "Player selection depends on input order");
+    const auto initialCamera = view.camera;
+    const auto& authored = scene.at("jellies");
+    const auto index = [&](const std::string& id) {
+        const auto found = std::find_if(authored.begin(), authored.end(),
+            [&](const auto& entry) { return entry.at("id") == id; });
+        return static_cast<std::size_t>(found - authored.begin());
+    };
+    const auto removed = index(first.jellies.at(0).id);
+    const auto kept = index(first.jellies.at(1).id);
+    Require(!view.Jellies().at(removed).IsConsumed() && !view.Jellies().at(kept).IsConsumed(), "Missing jelly");
+    playback.Advance(0.5);
+    Require(view.tick == 0, "Advanced too soon");
+    playback.Advance(0.5);
+    Require(view.tick == 50 && view.player.id == "me" && view.camera != initialCamera &&
+        view.player.status.renderedColor == glm::ivec3(255, 84, 61) &&
+        view.others.at(0).status.renderedColor == glm::ivec3(60, 135, 245), "Lost camera or player tint");
+    Require(view.Jellies().at(removed).IsConsumed() && !view.Jellies().at(kept).IsConsumed(), "Shifted jelly ID");
+    playback.Advance(10);
+    Require(view.tick == 100 && view.others.empty(), "Stale remote player");
+    playback.Restart();
+    Require(view.tick == 0 && view.camera == initialCamera && !view.Jellies().at(removed).IsConsumed(),
+        "Restart did not restore view");
+
+    auto frame = first;
+    frame.mode = "color_paint";
+    frame.elapsedMs = 2000;
+    frame.tick = 100;
+    frame.result = JellyCore::MatchResult{frame.matchId, "timeout", frame.tick,
+        {{"me", 100, 1}, {"other", 0, 2}}, "me"};
+    frame.jellies.front().ownerId = "me";
+    frame.jellies.front().tint = glm::ivec3(255, 0, 0);
+    for (auto& player : frame.players) {
+        player.paintCount = player.id == "me" ? 1 : 0;
+        player.status.score = player.paintCount * 100;
+    }
+    glm::mat4 transform(1);
+    transform[3][0] = 2;
+    frame.rotors["candy"] = transform;
+    frame.bodies["scale"] = transform;
+    frame.hidden.insert("draw");
+    frame.pudding["spring"] = 0.5f;
+    WorldView detached;
+    detached.ReadSnapshot(JellyCore::ReadSnapshot(JellyCore::Encode(frame)), "me", scene);
+    Require(detached.result && detached.result->winnerId == "me" && detached.elapsedMs == 2000 &&
+        detached.player.paintCount == 1 && detached.player.status.score == 100 &&
+        detached.tints.at(frame.jellies.front().id) == glm::vec3(1, 0, 0), "Lost paint or result");
+    Require(detached.RotorTransform("candy") == transform && detached.BodyTransform("scale") == transform &&
+        detached.RendererHidden("draw") && detached.PuddingTime("spring") == 0.5f, "Dynamic state lost");
+    detached.ReadSnapshot(first, "me", scene);
+    Require(!detached.result && detached.tints.empty() && !detached.elapsedMs, "Stale mode data");
+    Require(detached.RotorTransform("candy") == glm::mat4(1) && !detached.RendererHidden("draw") &&
+        !detached.PuddingTime("spring"), "Stale dynamic state");
+
+    recording.at("snapshots").at(1)["tick"] = 0;
+    try {
+        SnapshotPlayback invalid(recording, scene);
+    } catch (const std::invalid_argument&) {
+        return;
+    }
+    throw std::runtime_error("Duplicate tick accepted");
+}
+}
+
+int main(int argc, char** argv)
+{
+    try {
+        Require(argc == 3, "Expected map and fixture directories");
+        const StageAsset::ContentSource content(std::filesystem::u8path(argv[1]));
+        const StageAsset::ContentSource fixtures(std::filesystem::u8path(argv[2]));
+        Verify(content.ReadJson("play.json"), fixtures.ReadJson("playback.json"));
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

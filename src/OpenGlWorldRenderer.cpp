@@ -465,6 +465,7 @@ struct Call {
     std::size_t slot;
     int layer;
     bool cast, receive, player;
+    glm::vec3 playerTint{1};
 };
 
 bool Visible(const MeshBuffer& mesh, const glm::mat4& transform, float padding)
@@ -663,7 +664,7 @@ private:
             const auto& materials = data.at("materials");
             for (std::size_t slot = 0; slot < std::min(item.mesh->submeshes.size(), materials.size()); ++slot) {
                 calls.push_back({item.mesh, &catalog.GetSurface(materials.at(slot)), model, center, slot, data.at("layer"),
-                    data.at("castShadows"), data.at("receiveShadows"), item.player});
+                    data.at("castShadows"), data.at("receiveShadows"), item.player, item.playerTint});
             }
         }
         for (const auto& icon : icons) {
@@ -761,8 +762,8 @@ private:
         world.Set("uvOffset", surface.uvOffset);
         auto base = surface.base, second = surface.second;
         if (call.player && !frame.originalColors && surface.kind == 1) {
-            base = glm::vec4(Linear(frame.playerColor), 1);
-            second = glm::vec4(Linear(glm::mix(frame.playerColor, glm::vec3(1), settings.value("playerLightness", 0.6f))), 1);
+            base = glm::vec4(Linear(call.playerTint), 1);
+            second = glm::vec4(Linear(glm::mix(call.playerTint, glm::vec3(1), settings.value("playerLightness", 0.6f))), 1);
         }
         world.Set("baseColor", base);
         BindTexture(0, GL_TEXTURE_2D, surface.albedo);

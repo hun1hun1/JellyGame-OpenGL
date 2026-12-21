@@ -115,14 +115,18 @@ int wmain(int argc, wchar_t** argv)
                 "[--capture <png-or-ppm>] [--checkpoint scale] [--view <comparison-or-screen>]\n");
             return 1;
         }
-        std::filesystem::path trace, capture;
+        std::filesystem::path trace, capture, snapshots;
         std::wstring_view view;
-        bool checkpoint = false;
+        bool checkpoint = false, hostReplay = false;
         for (int index = 3; index < argc; index += 2) {
             if (std::wcscmp(argv[index], L"--trace") == 0) {
                 trace = argv[index + 1];
             } else if (!verify && std::wcscmp(argv[index], L"--capture") == 0) {
                 capture = argv[index + 1];
+            } else if (!verify && stageFour && snapshots.empty() &&
+                (std::wcscmp(argv[index], L"--snapshots") == 0 || std::wcscmp(argv[index], L"--host-replay") == 0)) {
+                hostReplay = std::wcscmp(argv[index], L"--host-replay") == 0;
+                snapshots = argv[index + 1];
             } else if (!verify && (stageFour || stageFive) && std::wcscmp(argv[index], L"--view") == 0) {
                 view = argv[index + 1];
             } else if (!verify && std::wcscmp(argv[index], L"--checkpoint") == 0 &&
@@ -133,11 +137,15 @@ int wmain(int argc, wchar_t** argv)
                 return 1;
             }
         }
+        if (!snapshots.empty() && (checkpoint || !view.empty())) {
+            std::fprintf(stderr, "Snapshot playback cannot use a checkpoint or comparison view.\n");
+            return 1;
+        }
         if (!view.empty() && (capture.empty() || checkpoint)) {
             std::fprintf(stderr, "Comparison views require --capture and cannot be combined with --checkpoint.\n");
             return 1;
         }
-        return RunPlayScene(argv[2], trace, capture, checkpoint, verify, stageFive ? 5 : stageFour ? 4 : stageThree ? 3 : 2, view);
+        return RunPlayScene(argv[2], trace, capture, checkpoint, verify, stageFive ? 5 : stageFour ? 4 : stageThree ? 3 : 2, view, snapshots, hostReplay);
     }
 
     if (argc > 1 && std::wcscmp(argv[1], L"--stage1-sample") == 0) {

@@ -4,12 +4,18 @@
 #include "PhysicsWorld.h"
 
 namespace StageTwo {
+PlayerMotor MakeMotor(const StageAsset::Json& scene, glm::vec3 position);
+void AdvanceMotor(PlayerMotor& motor, glm::vec2& axes, float delta, const Input& input,
+    const glm::quat& cameraRotation, const Status& status, const EventSink& report,
+    const std::function<MoveResult(glm::vec3)>& move);
+
 class Game {
 public:
     Game(const std::filesystem::path& root, const StageAsset::Json& scene, std::uint32_t seed, EventSink report = {});
     Game(const StageAsset::ContentSource& content, const StageAsset::Json& scene, std::uint32_t seed, EventSink report = {});
     void Restart(std::uint32_t seed);
-    void Advance(double seconds, const Input& input, bool suspendTimer = false);
+    void Advance(double seconds, const Input& input, bool suspendTimer = false,
+        const std::function<void(float)>& lateUpdate = {});
     void SetPaused(bool value);
     void PlacePlayer(glm::vec3 position);
     void PlaceAtScale();
@@ -19,15 +25,14 @@ public:
     PhysicsWorld& GetPhysics() { return *world; }
     const PhysicsWorld& GetPhysics() const { return *world; }
     const PlayerMotor& GetPlayer() const { return motor; }
-    glm::vec3 GetCameraPosition() const { return cameraPosition; }
+    const StageAsset::Json& Scene() const { return scene; }
+    std::size_t Placement() const { return placement; }
     glm::quat GetCameraRotation() const { return cameraRotation; }
     bool IsPaused() const { return runtime.IsPaused(); }
     std::size_t GetFixedSteps() const { return fixedSteps; }
 
 private:
-    PlayerMotor MakeMotor(glm::vec3 position) const;
-    void UpdateCamera(float seconds);
-    void Emit(std::string_view event, std::size_t value = 0) const;
+    void UpdateMovement(float delta, const Input& input);
 
     const StageAsset::Json& scene;
     EventSink report;
@@ -35,9 +40,8 @@ private:
     std::unique_ptr<PhysicsWorld> world;
     PlayerMotor motor;
     glm::quat cameraRotation;
-    glm::vec3 cameraOffset, cameraPosition{}, cameraVelocity{};
+    std::size_t placement = 0;
     glm::vec2 inputAxes{};
     std::size_t fixedSteps = 0;
-    float smoothSeconds;
 };
 }

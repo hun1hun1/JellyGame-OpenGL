@@ -3,7 +3,7 @@
 #include "AndroidProfiler.h"
 #include "AndroidContentSource.h"
 #include "PlayerVisualMotion.h"
-#include "GameSimulation.h"
+#include "WorldView.h"
 #include "UnitySpace.h"
 
 #include <glm/ext/matrix_clip_space.hpp>
@@ -364,6 +364,7 @@ struct Instance {
     const Mesh* mesh;
     glm::mat4 model;
     bool player = false;
+    std::optional<glm::vec3> tint;
 };
 
 struct Camera {
@@ -602,7 +603,7 @@ public:
             terrain.size(), meshes.size() + 1, materials.size(), textures.size(), jellies.size(), spawned.size());
     }
 
-    glm::mat4 ViewProjection(const StageTwo::Game& game, float aspect) const
+    glm::mat4 ViewProjection(const StageFive::WorldView& game, float aspect) const
     {
         const auto camera = MainCamera(game, aspect);
         return camera.projection * camera.view;
@@ -616,7 +617,7 @@ public:
         }
     }
 
-    bool Render(const StageTwo::Game* game, const std::vector<StageTen::Sprite>& sprites,
+    bool Render(const StageFive::WorldView* game, const std::vector<StageTen::Sprite>& sprites,
         const StageTen::ScreenLayout& layout, bool showMinimap, float frameSeconds,
         double* swapWaitMs, int worldScalePercent)
     {
@@ -704,7 +705,7 @@ public:
                     worldFormat == packedWorldFormat ? "B10G11R11_UFLOAT_PACK32" : "R16G16B16A16_SFLOAT");
             }
             const auto mainCamera = MainCamera(*game, layout.WorldAspect());
-            const auto& status = game->GetSession().GetState();
+            const auto& status = game->player.status;
             const auto playerColor = glm::vec3(status.renderedColor) / 255.0f;
             const auto lightMatrix = [&] {
                 const ProfileRenderPass profile(ProfilePhase::RenderShadow, commands, "Shadow");
@@ -1075,14 +1076,14 @@ private:
         return &GetMesh(frames.at(index), animation.at("clipId"), upload);
     }
 
-    Camera MainCamera(const StageTwo::Game& game, float aspect) const
+    Camera MainCamera(const StageFive::WorldView& game, float aspect) const
     {
-        const auto rotation = UnitySpace::ConvertRotation(game.GetCameraRotation());
-        const auto position = game.GetCameraPosition();
+        const auto rotation = UnitySpace::ConvertRotation(game.cameraRotation);
+        const auto position = game.camera;
         const bool orthographic = visual->value("orthographic", true);
         const float fov = visual->at("perspectiveFov");
         return {glm::inverse(UnitySpace::MakeTransform(position, rotation, glm::vec3(1))),
-            Project(orthographic, game.GetSession().GetState().cameraSize, aspect,
+            Project(orthographic, game.player.status.cameraSize, aspect,
                 scene->at("cameraNear"), scene->at("cameraFar"), fov),
             position, rotation * glm::vec3(0, 0, -1), LinearColor(Color(visual->at("clearColor"))),
             visual->at("cameraMask"), fov, orthographic, visual->value("clearFlags", 0) == 1};
@@ -1114,10 +1115,10 @@ private:
             glm::translate(glm::mat4(1), -UnitySpace::ConvertVector(Vec3(map->at("arrowOrigin"))));
     }
 
-    std::vector<Instance> MakeInstances(const StageTwo::Game& game, float frameSeconds, UploadBatch& upload,
+    std::vector<Instance> MakeInstances(const StageFive::WorldView& game, float frameSeconds, UploadBatch& upload,
         bool& pendingPlayerUpload)
     {
-        const auto step = game.GetFixedSteps();
+        const auto step = game.tick;
         if (!worldSeen || step < lastStep) {
             mapPosition = UnitySpace::ConvertVector(Vec3(map->at("initialPosition")));
             playerVisual->Reset();
@@ -1125,45 +1126,58 @@ private:
             worldSeen = true;
         }
         lastStep = step;
-        const auto& physics = game.GetPhysics();
-        const auto& status = game.GetSession().GetState();
+        const auto& status = game.player.status;
         const bool failed = status.outcome == StageTwo::Outcome::Failing || status.outcome == StageTwo::Outcome::Failure;
-        const float delta = game.IsPaused() || status.outcome != StageTwo::Outcome::Playing ? 0 :
+        const float delta = game.paused || status.outcome != StageTwo::Outcome::Playing ? 0 :
             std::clamp(frameSeconds, 0.0f, 1.0f / 15);
-        const auto position = game.GetPlayer().GetPosition();
-        const auto rotation = game.GetPlayer().GetRotation();
+        const auto position = game.player.position;
+        const auto rotation = game.player.rotation;
         sceneTime += delta;
         const auto destination = position + UnitySpace::ConvertVector(Vec3(map->at("offset")));
         mapPosition = glm::mix(mapPosition, destination, std::clamp(delta * map->at("smooth").get<float>(), 0.0f, 1.0f));
         const auto arrow = ArrowTransform(position, rotation);
         std::vector<Instance> instances;
-        instances.reserve(terrain.size() + physics.GetJellies().size() + icons.size() + 1);
+        instances.reserve(terrain.size() + game.Jellies().size() + icons.size() + 1);
+        if (!game.tiles.empty()) {
+            if (!tileVisual) {
+                tileVisual.emplace(*content, *scene);
+            }
+            const auto& draw = terrain.at(tileVisual->index);
+            for (const auto& tile : game.tiles) {
+                if (tile.phase != "gone" && (tile.phase != "blinking" || game.elapsedMs % 300 < 220)) {
+                    instances.push_back({&draw, draw.mesh, tileVisual->Model(tile)});
+                }
+            }
+        }
         for (const auto& draw : terrain) {
-            if (physics.RendererHidden(draw.id)) {
+            if (!game.tiles.empty()) {
+                break;
+            }
+            if (game.RendererHidden(draw.id)) {
                 continue;
             }
             auto model = draw.model;
             auto* mesh = draw.mesh;
             if (!draw.bodyId.empty()) {
-                model = physics.BodyTransform(draw.bodyId) * model;
+                model = game.BodyTransform(draw.bodyId) * model;
             }
             if (draw.scale) {
                 model[3].y -= status.scaleDepth;
             }
-            if (const auto elapsed = physics.PuddingTime(draw.id)) {
+            if (const auto elapsed = game.PuddingTime(draw.id)) {
                 if (const auto motion = pudding.find(draw.id); motion != pudding.end()) {
                     if (auto* animated = SampleMesh(*motion->second, *elapsed, false, upload)) {
                         mesh = animated;
                     }
                 }
             }
-            model = physics.RotorTransform(draw.id) * model;
+            model = game.RotorTransform(draw.id) * model;
             if (std::find(arrowIds.begin(), arrowIds.end(), draw.id) != arrowIds.end()) {
                 model = arrow * model;
             }
             instances.push_back({&draw, mesh, model});
         }
-        const auto& active = physics.GetJellies();
+        const auto& active = game.Jellies();
         for (std::size_t index = 0; index < active.size(); ++index) {
             const auto& jelly = active[index];
             if (jelly.IsConsumed()) {
@@ -1178,21 +1192,29 @@ private:
             }
             const auto model = UnitySpace::MakeTransform(jelly.position, jelly.rotation, glm::vec3(1)) *
                 glm::translate(glm::mat4(1), -draw.start) * draw.model;
-            instances.push_back({&draw, mesh, model});
+            const auto paint = game.tints.find(jelly.id);
+            if (paint != game.tints.end()) {
+                instances.push_back({&draw, mesh, model, true, paint->second});
+            } else {
+                instances.push_back({&draw, mesh, model});
+            }
         }
         for (const auto& icon : icons) {
+            if (!game.tiles.empty()) {
+                break;
+            }
             const auto model = std::find(arrowIds.begin(), arrowIds.end(), icon.id) != arrowIds.end() ?
                 arrow * icon.model : icon.model;
             instances.push_back({&icon, icon.mesh, model});
         }
         const auto model = UnitySpace::MakeTransform(position, rotation, glm::vec3(status.modelScale)) * childModel;
-        if (failed) {
+        if (game.player.alive && failed) {
             auto* failureMesh = SampleMesh(scene->at("failure"), status.failAnimationTime, false, upload);
             playerVisual->DisableCloth();
             instances.push_back({&player, failureMesh ? failureMesh : player.mesh, model, true});
-        } else {
-            const auto& vertices = playerVisual->Update(game.GetPlayer().GetMode(), delta, model, gravity,
-                game.GetSession().IsScaleBlending(), game.IsPaused());
+        } else if (game.player.alive) {
+            const auto& vertices = playerVisual->Update(game.player.motion, delta, model, gravity,
+                game.player.scaleBlending, game.paused);
             {
                 const CpuWorkScope cpuWork("cpu_dynamic_upload_buffer");
                 const ProfileScope profile(ProfilePhase::UploadPrepare);
@@ -1203,6 +1225,14 @@ private:
             }
             pendingPlayerUpload = true;
             instances.push_back({&player, &playerMesh, model, true});
+        }
+        for (const auto& other : game.others) {
+            if (!other.alive) {
+                continue;
+            }
+            const auto pose = UnitySpace::MakeTransform(other.position, other.rotation,
+                glm::vec3(other.status.modelScale)) * childModel;
+            instances.push_back({&player, player.mesh, pose, true, glm::vec3(other.status.renderedColor) / 255.0f});
         }
         return instances;
     }
@@ -1254,11 +1284,11 @@ private:
         SDL_BindGPUIndexBuffer(pass, &index, SDL_GPU_INDEXELEMENTSIZE_32BIT);
     }
 
-    glm::mat4 DrawShadow(SDL_GPUCommandBuffer* commands, const Camera& camera, const StageTwo::Game& game,
+    glm::mat4 DrawShadow(SDL_GPUCommandBuffer* commands, const Camera& camera, const StageFive::WorldView& game,
         const std::vector<Instance>& instances)
     {
-        const auto& status = game.GetSession().GetState();
-        const auto player = game.GetPlayer().GetPosition();
+        const auto& status = game.player.status;
+        const auto player = game.player.position;
         const float range = std::max(50.0f, status.cameraSize * 2.4f);
         const auto direction = glm::vec3(environment.lightDirection);
         const auto view = glm::lookAtRH(player + direction * 130.0f, player, glm::vec3(0, 1, 0));
@@ -1381,8 +1411,9 @@ private:
             }
             auto data = material.data;
             if (instance.player) {
-                data.base = glm::vec4(Linear(playerColor), 1);
-                data.second = glm::vec4(Linear(glm::mix(playerColor, glm::vec3(1),
+                const auto tint = instance.tint.value_or(playerColor);
+                data.base = glm::vec4(Linear(tint), 1);
+                data.second = glm::vec4(Linear(glm::mix(tint, glm::vec3(1),
                     visual->value("playerLightness", 0.6f))), 1);
             }
             data.surface.w *= instance.draw->receive ? 1 : 0;
@@ -1547,6 +1578,7 @@ private:
     std::unordered_map<std::string, Material> materials;
     std::unordered_map<std::string, Mesh> meshes;
     std::unordered_map<std::string, const Json*> pudding;
+    std::optional<StageFive::TileVisual> tileVisual;
     std::vector<Draw> terrain, jellies, spawned, icons;
     std::vector<std::string> arrowIds;
     std::map<std::pair<std::string, bool>, SDL_GPUTexture*> textures;
@@ -1617,12 +1649,12 @@ void SdlGpuWorldRenderer::ReleasePresentationSurface()
     state->ReleasePresentationSurface();
 }
 
-glm::mat4 SdlGpuWorldRenderer::ViewProjection(const StageTwo::Game& game, float aspect) const
+glm::mat4 SdlGpuWorldRenderer::ViewProjection(const StageFive::WorldView& game, float aspect) const
 {
     return state->ViewProjection(game, aspect);
 }
 
-bool SdlGpuWorldRenderer::Render(const StageTwo::Game* game, const std::vector<StageTen::Sprite>& sprites,
+bool SdlGpuWorldRenderer::Render(const StageFive::WorldView* game, const std::vector<StageTen::Sprite>& sprites,
     const StageTen::ScreenLayout& layout, bool showMinimap, float frameSeconds, double* swapWaitMs,
     int worldScalePercent)
 {

@@ -59,6 +59,19 @@ void Session::Restart(std::uint32_t seed, std::optional<Goal> goal)
     Emit("SessionStarted", seed);
 }
 
+void Session::Respawn()
+{
+    const auto previous = status;
+    Session fresh(rules, 0);
+    fresh.status.targetType = previous.targetType;
+    fresh.status.targetLevel = previous.targetLevel;
+    fresh.status.score = previous.score;
+    fresh.status.scoreMission = previous.scoreMission;
+    fresh.status.remaining = previous.remaining;
+    fresh.report = std::move(report);
+    *this = std::move(fresh);
+}
+
 ColorType Session::Classify(glm::ivec3 color) const
 {
     for (int channel = 0; channel < 3; ++channel) {

@@ -1,6 +1,7 @@
 #include "AndroidProfiler.h"
 #include "TouchGameUi.h"
 #include "GameClientSession.h"
+#include "WorldView.h"
 #include "AndroidPerformancePolicy.h"
 #include "AndroidContentSource.h"
 #include "SdlGpuWorldRenderer.h"
@@ -227,8 +228,14 @@ int main(int, char**)
         const std::uint32_t seed = muted ? 47u : static_cast<std::uint32_t>(SDL_GetTicksNS()) + 1u;
         std::optional<StageTwo::Game> game;
         std::optional<StageFive::GameClientSession> session;
+        StageFive::WorldView localView;
+        std::optional<StageFive::SnapshotPlayback> playback;
+        const auto recording = userDirectory / "core-playback.json";
+        if (std::filesystem::exists(recording)) {
+            playback.emplace(StageAsset::ReadJson(recording), play);
+        }
         const auto prepareSimulation = [&] {
-            if (game) {
+            if (game || playback) {
                 return;
             }
             const auto start = ProfileNow();
@@ -313,7 +320,9 @@ int main(int, char**)
                 running = false;
             } else if (command == StageFive::Command::Restart) {
                 prepareSimulation();
-                if (hasPlayedRound) {
+                if (playback) {
+                    playback->Restart();
+                } else if (hasPlayedRound) {
                     const double restartStart = ProfileNow();
                     ProfileCapture capture;
                     session->Restart();
@@ -559,10 +568,10 @@ int main(int, char**)
                         verifyAudio = true;
                     } else if (change.key.key == SDLK_F9) {
                         capture = true;
-                    } else if (change.key.key == SDLK_F7 && muted && ui.PlaysGame()) {
+                    } else if (change.key.key == SDLK_F7 && muted && game && ui.PlaysGame()) {
                         // Exercise the real failure callback and result screen without waiting for the full timer.
                         game->GetSession().Update(game->GetSession().GetState().remaining, {});
-                    } else if (change.key.key == SDLK_F8 && muted && ui.PlaysGame()) {
+                    } else if (change.key.key == SDLK_F8 && muted && game && ui.PlaysGame()) {
                         // Use the same match override and physical scale as the Windows checkpoint.
                         game->PlaceAtScale();
                         input.commands.setTarget = true;
@@ -624,7 +633,7 @@ int main(int, char**)
                 input.jump = true;
                 SDL_Log("STAGE10 touch jump moving=%d axes=%.3f,%.3f", stick, input.axes.x, input.axes.y);
             }
-            const bool profileFrame = profiler.Collecting() && ui.PlaysGame() && !capture;
+            const bool profileFrame = game && profiler.Collecting() && ui.PlaysGame() && !capture;
             const ProfileCapture frameCapture(profileFrame);
             const CpuWorkFrame cpuWorkFrame(game && ui.PlaysGame() && accept && !capture);
             const double gameStart = profileFrame ? ProfileNow() : 0;
@@ -635,8 +644,13 @@ int main(int, char**)
             }
             const double gameMs = profileFrame ? (ProfileNow() - gameStart) * 1000 : 0;
 
-            const StageTwo::Status emptyStatus{};
-            const auto& status = game ? game->GetSession().GetState() : emptyStatus;
+            if (session) {
+                localView.ReadLocal(*game, session->CameraPosition());
+            } else if (playback && showWorld && ui.PlaysGame()) {
+                playback->Advance(seconds);
+            }
+            const auto& world = playback ? playback->View() : localView;
+            const auto& status = world.player.status;
             const auto result = session ? session->ReadFrame(ui.GetScreen()) : StageFive::GameClientFrame{};
             if (result.resultStars) {
                 clearInput();
@@ -645,19 +659,18 @@ int main(int, char**)
                 needsFrameLog = true;
             }
             audio.SetFootsteps(result.footsteps, result.steppingMilk);
-            const auto player = game ? game->GetPlayer().GetPosition() : glm::vec3(0);
-            const bool goalReached = showWorld && game->GetSession().Classify(status.systemColor) == status.targetType &&
-                status.level == status.targetLevel;
+            const auto player = world.player.position;
+            const bool goalReached = showWorld && world.player.goalReached;
             const double renderStart = profileFrame ? ProfileNow() : 0;
             const auto sprites = [&] {
                 const ProfileScope profile(ProfilePhase::UiPrepare);
                 const auto uiProjection = showWorld ?
-                    layout.WorldToUiClip() * renderer.ViewProjection(*game, layout.WorldAspect()) : glm::mat4(1);
+                    layout.WorldToUiClip() * renderer.ViewProjection(world, layout.WorldAspect()) : glm::mat4(1);
                 return ui.Draw(status, controls.Axes(), controls.JumpHeld(), goalReached, uiProjection, player);
             }();
             double swapWaitMs = 0;
             const auto worldScalePercent = profileScale.value_or(settings.scalePercent);
-            const bool presented = renderer.Render(showWorld ? &*game : nullptr, sprites, layout,
+            const bool presented = renderer.Render(showWorld ? &world : nullptr, sprites, layout,
                 ui.ShowsMinimap(), static_cast<float>(seconds), profileFrame ? &swapWaitMs : nullptr, worldScalePercent);
             const double submitted = ProfileNow();
             const bool playing = ui.PlaysGame();

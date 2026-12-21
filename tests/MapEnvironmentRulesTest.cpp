@@ -43,6 +43,13 @@ void CheckMachine()
 
 void CheckMilkAndFluid()
 {
+    MilkContact shared(7);
+    Require(shared.Touch(true, false, "a") == MilkEvent::Entered && !shared.IsStepping("b") &&
+        shared.Touch(true, true, "b") == MilkEvent::Consumed && !shared.IsVisible(), "Personal contact, shared timer");
+    shared.Forget("b");
+    Require(!shared.IsStepping("b") && shared.IsStepping("a") && !shared.Advance(6) && shared.Advance(1),
+        "Departure must preserve other contacts and the milk respawn clock.");
+
     MilkContact milk(7);
     Require(milk.Touch(true, false) == MilkEvent::Entered && milk.IsVisible() && milk.IsStepping(),
         "Level one keeps the milk visible while on contact.");

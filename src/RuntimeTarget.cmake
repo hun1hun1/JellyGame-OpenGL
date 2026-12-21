@@ -1,7 +1,6 @@
 add_library(JellyGameRuntime STATIC
     "${CMAKE_CURRENT_LIST_DIR}/ContentSource.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/RuntimeSession.cpp"
-    "${CMAKE_CURRENT_LIST_DIR}/UserFiles.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/PlayerMotor.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/JellyAbsorption.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/MatchRules.cpp")

@@ -12,6 +12,7 @@ glm::ivec3 Color32(const Json& color)
 {
     return {color.at("r"), color.at("g"), color.at("b")};
 }
+}
 
 Rules ReadRules(const Json& source)
 {
@@ -52,13 +53,11 @@ Rules ReadRules(const Json& source)
     rules.cameraGrowSeconds = source.at("cameraGrowSeconds");
     rules.cameraShrinkSeconds = source.at("cameraShrinkSeconds");
     const auto& fail = source.at("failure");
-    if (fail.at("callback") != "OnFailAnimationFinished" || fail.at("frames").empty()) {
-        throw std::runtime_error("play.json: missing original failure clip or callback.");
+    if (fail.at("callback") != "OnFailAnimationFinished") {
+        throw std::runtime_error("play.json: missing original failure callback.");
     }
     rules.failEventSeconds = fail.at("eventSeconds");
     return rules;
-}
-
 }
 
 RuntimeSession::RuntimeSession(const Json& scene, std::uint32_t seed, EventSink report) try

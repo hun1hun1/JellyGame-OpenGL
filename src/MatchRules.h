@@ -61,6 +61,7 @@ class Session {
 public:
     Session(Rules rules, std::uint32_t seed, EventSink report = {});
     void Restart(std::uint32_t seed, std::optional<Goal> goal = {});
+    void Respawn();
     void Absorb(ColorType type, std::size_t jelly = 0);
     void ContactScale(std::size_t collider, bool entered);
     bool DrinkMilk();

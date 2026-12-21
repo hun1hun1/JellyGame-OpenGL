@@ -6,7 +6,9 @@
 #include "ScreenLayout.h"
 #include "TouchControls.h"
 #include "UnitySpace.h"
+#ifdef JELLYGAME_TEST_USER_FILES
 #include "UserFiles.h"
+#endif
 
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -369,6 +371,7 @@ void CheckContentAndUserFiles()
     }
     Require(mentionedAsset, "Missing geometry must report the path and asset ID.");
 
+#ifdef JELLYGAME_TEST_USER_FILES
     const auto directory = std::filesystem::temp_directory_path() /
         ("jellygame-runtime-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     const UserFiles files(directory);
@@ -377,6 +380,7 @@ void CheckContentAndUserFiles()
     Require(UserFiles(directory).ReadVolumes() == Volumes{0.2f, 0.7f}, "Volume changes did not survive a restart.");
     std::filesystem::remove(directory / "volume.v1");
     std::filesystem::remove(directory);
+#endif
 }
 }
 

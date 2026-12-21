@@ -2,7 +2,9 @@
 
 **첫 목표는 이 저장소에서 화면 없이 기존 한 경기의 입력을 재생하고, 같은 C++ 코어를 Windows와 Android에 연결하는 것입니다.** 그다음 한 월드에서 두 플레이어를 처리하고, 앱 호스트와 전용 호스트가 같은 경기 코드를 호출하도록 만듭니다.
 
-[공통 게임 코어 통합 계획](CPP_공통_게임_코어_기반_앱_웹_서버_통합_및_단계별_개발_계획.md#6-단계별-개발-계획)의 12단계를 앱·코어 담당자 기준으로 풀어 썼습니다. 기준 커밋은 JellyGame-OpenGL `fa1969a`입니다. 링크는 기존 파일이며, 새 타깃·파일·API·테스트 이름은 구현 제안입니다. 체크박스는 아직 수행하지 않은 작업입니다.
+[공통 게임 코어 통합 계획](CPP_공통_게임_코어_기반_앱_웹_서버_통합_및_단계별_개발_계획.md#6-단계별-개발-계획)의 12단계를 앱·코어 담당자 기준으로 풀어 썼습니다. 계획 수립 기준은 JellyGame-OpenGL `fa1969a`입니다.
+
+**현재 상태**　[1~3단계 구현 및 검증 기록](CPP_공통_게임_코어_1_3단계_구현_및_검증.md)에 코드 위치, 테스트 결과와 실행 방법을 정리했습니다. 체크된 항목은 구현한 범위입니다. Windows에서 로컬 경기와 저장된 스냅샷의 표시를 검증했고, Android ARM64는 APK 빌드까지 확인했습니다. [4단계 구현 및 검증 기록](CPP_공통_게임_코어_4단계_구현_및_검증.md)에는 Jolt 한 월드에서 두 명을 처리한 결과와 시험 규칙을 기록했습니다. [5단계 구현 및 검증 기록](CPP_공통_게임_코어_5단계_구현_및_검증.md)에는 네 모드의 승패 판정과 Windows 로컬 호스트 재생 절차를 정리했습니다. 6단계 이후는 계획입니다.
 
 | 구간 | 이 저장소에서 만드는 결과물 | 다른 담당자와 맞출 시점 |
 | --- | --- | --- |
@@ -22,13 +24,14 @@
 
 ## 1단계. 기존 동작을 기록하고 플랫폼 의존성 분리
 
-**출발점**　[GameSimulation.h](../src/GameSimulation.h)의 `Game`은 시계·모터·물리 월드와 카메라 상태를 함께 가집니다. [GameClientSession](../src/GameClientSession.cpp)은 화면별 정지, 도움말, 결과와 발소리를 제어합니다. 이 두 책임의 경계를 먼저 고정합니다.
+**분리 전 구조**　[GameSimulation.h](../src/GameSimulation.h)의 `Game`은 시계·모터·물리 월드와 카메라 상태를 함께 가집니다. [GameClientSession](../src/GameClientSession.cpp)은 화면별 정지, 도움말, 결과와 발소리를 제어합니다. 이 두 책임의 경계를 먼저 고정합니다.
 
-- [ ] **1-1. 변경 전 기록**　기본 Windows x64 Release와 별도 Jolt 빌드에서 기존 테스트 목록과 통과 여부를 저장합니다. [WorldReplay](../src/WorldReplay.cpp)로 맵 버전·시드·프레임별 입력·고정 스텝 수·접촉·흡수·득점·종료 사유를 기록합니다. Android ARM64의 같은 장면도 별도 기록합니다.
-- [ ] **1-2. 프레임 순서 보존**　[Game::Advance()](../src/GameSimulation.cpp#L99-L153)에서 물리 준비·진행·접촉은 고정 단계에, 이동축 보정·모터와 맵 갱신은 `Update`에, 카메라는 `LateUpdate`에 있습니다. 우선 함수만 분리하고 호출 순서와 시간 단위를 유지합니다. 온라인의 고정 틱 전환은 4단계에서 별도로 비교합니다.
-- [ ] **1-3. 화면과 판정 분리**　카메라 추적·표시용 보간은 클라이언트로 옮기되 [PlayerMotor](../src/PlayerMotor.cpp)가 이동 방향 계산에 쓰는 기준 회전은 코어 입력 규약에 남깁니다. [RuntimeSession](../src/RuntimeSession.cpp)의 도움말 중 제한 시간 정지와 UI 시간 경과, 실패 이벤트 시각을 기록합니다. 실패 애니메이션 파일 로딩 없이도 필요한 시간값을 읽게 합니다.
-- [ ] **1-4. 데이터 수명 정리**　[ContentSource::Opener](../src/ContentSource.h)로 디스크와 [Android 에셋](../android/stage7/app/src/main/cpp/AndroidContentSource.cpp)을 읽습니다. `Game`과 [PhysicsWorld](../src/PhysicsWorld.h)가 씬 JSON을 참조하므로 경기 소유자가 해당 데이터와 스트림 제공자를 월드보다 오래 유지합니다. 초기화 실패 시 부분 생성된 자원도 정리합니다.
-- [ ] **1-5. 콘텐츠 목록 작성**　[월드 초기화와 메시 로딩](../src/JoltWorld.cpp#L203-L285)에서 실제로 연 파일을 기록합니다. `play.json`, 충돌 메시, 맵·내비게이션 자료와 저울 접촉에 쓰이는 `playerMesh`를 포함합니다. 서버용 목록에서 렌더링 전용 텍스처·음원을 제외하고, 파일 하나가 누락됐을 때 원본 ID와 경로가 오류에 표시되는지 확인합니다.
+- [x] **1-1. 변경 전 기록**　기본 Windows x64 Release와 별도 Jolt 빌드에서 기존 테스트 목록과 통과 여부를 저장합니다. [WorldReplay](../src/WorldReplay.cpp)로 맵 버전·시드·프레임별 입력·고정 스텝 수·접촉·흡수·득점·종료 사유를 기록합니다. 변경 전 기록은 Windows에서 확보했습니다.
+- [ ] **1-1 기기 검증**　Android ARM64의 같은 장면을 별도 기록합니다. 이번 작업에서는 연결 기기가 없어 실행하지 못했습니다.
+- [x] **1-2. 프레임 순서 보존**　[Game::Advance()](../src/GameSimulation.cpp#L101)에서 물리 준비·진행·접촉은 고정 단계에, 이동축 보정·모터와 맵 갱신은 `Update`에, 카메라는 `LateUpdate`에 있습니다. 우선 함수만 분리하고 호출 순서와 시간 단위를 유지합니다. 온라인의 고정 틱 전환은 4단계에서 별도로 비교합니다.
+- [x] **1-3. 화면과 판정 분리**　카메라 추적·표시용 보간은 클라이언트로 옮기되 [PlayerMotor](../src/PlayerMotor.cpp)가 이동 방향 계산에 쓰는 기준 회전은 코어 입력 규약에 남깁니다. [RuntimeSession](../src/RuntimeSession.cpp)의 도움말 중 제한 시간 정지와 UI 시간 경과, 실패 이벤트 시각을 기록합니다. 실패 애니메이션 파일 로딩 없이도 필요한 시간값을 읽게 합니다.
+- [x] **1-4. 데이터 수명 정리**　[ContentSource::Opener](../src/ContentSource.h)로 디스크와 [Android 에셋](../android/stage7/app/src/main/cpp/AndroidContentSource.cpp)을 읽습니다. `Game`과 [PhysicsWorld](../src/PhysicsWorld.h)가 씬 JSON을 참조하므로 경기 소유자가 해당 데이터와 스트림 제공자를 월드보다 오래 유지합니다. 초기화 실패 시 부분 생성된 자원도 정리합니다.
+- [x] **1-5. 콘텐츠 목록 작성**　[월드 초기화와 메시 로딩](../src/JoltWorld.cpp#L203-L285)에서 실제로 연 파일을 기록합니다. `play.json`, 충돌 메시, 맵·내비게이션 자료와 저울 접촉에 쓰이는 `playerMesh`를 포함합니다. 서버용 목록에서 렌더링 전용 텍스처·음원을 제외하고, 파일 하나가 누락됐을 때 원본 ID와 경로가 오류에 표시되는지 확인합니다.
 
 **완료 기준**　[StageNineReplay 진입점](../src/WorldReplayMain.cpp)에서 창·GPU 없이 기존 맵을 재생합니다. 변경 전후 같은 플랫폼에서 점프·착지·흡수·저울 결과와 재시작 상태를 대조합니다. 이 단계는 실행 의존성을 확인하고, 다음 단계는 빌드 의존성을 검증합니다.
 
@@ -38,22 +41,22 @@
 
 | 수정 위치 | 수행할 작업 | 함께 확인할 영향 |
 | --- | --- | --- |
-| [루트 CMake](../CMakeLists.txt) | 앱 빌드 옵션 `JELLYGAME_BUILD_CLIENT`를 기본 ON으로 제안합니다. GLFW·GLAD·miniaudio 검색, 실행 파일, 화면 테스트와 시작 프로젝트 지정은 앱 구성으로 한정합니다. | OFF 구성에서 그래픽 패키지와 Windows 전용 링크가 없어야 합니다. |
+| [루트 CMake](../CMakeLists.txt) | 앱 빌드 옵션 `JELLYGAME_BUILD_CLIENT`는 기본 ON입니다. GLFW·GLAD·miniaudio 검색, 실행 파일, 화면 테스트와 시작 프로젝트 지정은 앱 구성으로 한정합니다. | OFF 구성에서 그래픽 패키지와 Windows 전용 링크가 없어야 합니다. |
 | [RuntimeTarget.cmake](../src/RuntimeTarget.cmake) | `PlayerMotor`, `JellyAbsorption`, `MatchRules`, 시계와 콘텐츠 읽기는 공통 타깃에 둡니다. `UserFiles.cpp`는 별도 앱 지원 타깃으로 옮깁니다. | [RuntimeSessionTest](../tests/RuntimeSessionTest.cpp#L357-L393)의 사용자 파일 검사를 앱 테스트로 분리하거나 앱 지원 타깃을 연결합니다. 코어 구성에도 런타임 규칙 시험을 남깁니다. |
 | [WorldTarget.cmake](../src/WorldTarget.cmake) | `GameClientSession.cpp`를 앱 공통 타깃으로 옮깁니다. 시뮬레이션·맵·AI·내비게이션·물리는 월드 타깃에 둡니다. | [PlaybackCadenceTest](../tests/PlaybackCadenceTest.cpp)는 앱 공통 타깃을 연결합니다. `StageNineReplay`는 코어만 연결합니다. |
 | [PresentationTarget.cmake](../src/PresentationTarget.cmake) | `ScreenFlow`, UI·오디오, Cloth와 외형 처리를 앱에 유지합니다. | 코어가 화면 타깃을 역으로 참조하지 않아야 합니다. |
 | [Android CMake](../android/stage7/app/src/main/cpp/CMakeLists.txt) | 공용 타깃 정의를 재사용하고 `main` 공유 라이브러리에 코어·앱 공통·화면을 연결합니다. | 기존 SDL3·Vulkan·Android 로그와 프로파일링 옵션을 유지합니다. [ProfileScope.h](../src/ProfileScope.h)의 Android 추적 헤더가 다른 빌드에 들어가지 않게 합니다. |
 
-- [ ] **2-1. 타깃 구성**　`src/CoreTarget.cmake`에서 `JellyGameCore`가 `JellyGameRuntime`과 `JellyGameWorld`를 묶게 합니다. 공개 API와 실제 구현을 추가하기 전에는 CMake `INTERFACE` 타깃으로 시작할 수 있습니다. 공용 타깃의 C++17·헤더 경로·위치 독립 코드 설정을 유지합니다.
-- [ ] **2-2. 물리 선택**　Windows 기본 PhysX 경로는 기존 싱글플레이 회귀용으로 보존합니다. 공통 호스트·전용 호스트·Android는 [Jolt 구성](../src/JoltTarget.cmake)을 사용합니다. 호스트 빌드에서 Jolt가 없으면 구성 오류를 내고, PhysX 빌드는 호스트 후보에서 제외합니다.
-- [ ] **2-3. 테스트 등록**　루트 `BUILD_TESTING` 아래에서 규칙·월드·앱 시험을 분리합니다. `JELLYGAME_STAGE9_CONTENT`가 없으면 전체 맵 시험이 등록되지 않는 점을 확인하고, 릴리스 검증에서 필수 시험이 누락되면 실패로 기록합니다.
+- [x] **2-1. 타깃 구성**　`src/CoreTarget.cmake`에서 `JellyGameCore`가 `JellyGameRuntime`과 `JellyGameWorld`를 묶게 합니다. 공개 API 구현을 포함한 정적 라이브러리로 구성했습니다. 공용 타깃의 C++17·헤더 경로·위치 독립 코드 설정을 유지합니다.
+- [x] **2-2. 물리 선택**　Windows 기본 PhysX 경로는 기존 싱글플레이 회귀용으로 보존합니다. 공통 호스트·전용 호스트·Android는 [Jolt 구성](../src/JoltTarget.cmake)을 사용합니다. 호스트 빌드에서 Jolt가 없으면 구성 오류를 내고, PhysX 빌드는 호스트 후보에서 제외합니다.
+- [x] **2-3. 테스트 등록**　루트 `BUILD_TESTING` 아래에서 규칙·월드·앱 시험을 분리합니다. `JELLYGAME_STAGE9_CONTENT`가 없으면 전체 맵 시험이 등록되지 않는 점을 확인하고, 릴리스 검증에서 필수 시험이 누락되면 실패로 기록합니다.
 
 **완료 기준**　서로 다른 빌드 폴더에서 기본 Windows, Windows Jolt, 앱을 끈 Jolt 코어 구성을 재생성합니다. Android ARM64도 빌드합니다. 코어만 빌드한 폴더에서 맵 재생이 동작하고 두 앱의 타이틀·첫 진입·결과·재진입이 유지됩니다.
 
 ## 3단계. 공통 API와 재생 가능한 데이터 정의
 
-- [ ] **3-1. 공개 인터페이스**　`GameCore.h`에 `Initialize()`, `StartMatch()`, `AddPlayer()`, `RemovePlayer()`, `SubmitInput()`, `FixedUpdate()`, `GetSnapshot()`, `ConsumeEvents()`, `EndMatch()`를 정의합니다. 초기화 실패, 시작 전 입력, 중복 등록과 종료 후 호출의 반환 규칙을 정합니다. 준비 단계에서 월드와 참가자를 구성하고 서버의 시작 승인 전에는 틱을 진행하지 않습니다.
-- [ ] **3-2. 값 타입 분리**　[기존 메시지 이식 자료](호스트_기반_Windows_Android_앱_구현_계획.md#1단계-메시지와-재생-자료-정의)를 토대로 아래 타입을 작성합니다. 코어에는 검증된 값만 전달하고 JSON 파싱·소켓 인증·경로 확인은 바깥에서 수행합니다.
+- [x] **3-1. 공개 인터페이스**　`GameCore.h`에 `Initialize()`, `StartMatch()`, `AddPlayer()`, `RemovePlayer()`, `SubmitInput()`, `FixedUpdate()`, `GetSnapshot()`, `ConsumeEvents()`, `EndMatch()`를 정의합니다. 초기화 실패, 시작 전 입력, 중복 등록과 종료 후 호출의 반환 규칙을 정합니다. 준비 단계에서 월드와 참가자를 구성하고 서버의 시작 승인 전에는 틱을 진행하지 않습니다.
+- [x] **3-2. 값 타입 분리**　[기존 메시지 이식 자료](호스트_기반_Windows_Android_앱_구현_계획.md#1단계-메시지와-재생-자료-정의)를 토대로 아래 타입을 작성합니다. 코어에는 검증된 값만 전달하고 JSON 파싱·소켓 인증·경로 확인은 바깥에서 수행합니다.
 
 | 제안 타입 | 최소 데이터 | 처리 기준 |
 | --- | --- | --- |
@@ -62,19 +65,21 @@
 | `WorldSnapshot` | 경기 ID, 틱, 처리한 입력·점프 번호, 캐릭터·젤리·동적 물체·모드 상태 | 좌표는 런타임 기준, 방향은 라디안, 쿼터니언은 `[x,y,z,w]` 순서입니다. |
 | `GameEvent` / `MatchResult` | 이벤트 ID, 발생 틱·개체, 종료 사유, 점수·순위 | 이벤트는 한 번 꺼내 여러 수신자에게 배포합니다. 종료와 중단을 구분합니다. |
 
-- [ ] **3-3. 재생 자료**　`tests/fixtures/core/`에 초기 설정, 참가자, 틱별 입력, 기대 상태·이벤트·결과를 둡니다. 통신용 `hostGeneration`, `routeVersion`은 경기 본문과 분리합니다. C++과 TypeScript·C#에서 같은 메시지를 읽고 쓰도록 정상·누락·중복·역순 사례를 제공합니다.
-- [ ] **3-4. 표시 경로**　[Windows 그리기](../src/WindowsGameClient.cpp#L422-L561)와 [Android 프레임 처리](../android/stage7/app/src/main/cpp/AndroidGameClient.cpp#L608-L698)의 직접 월드 참조를 `WorldView` 생성부로 모읍니다. 로컬 상태와 저장한 스냅샷을 같은 렌더러에 연결합니다. [기존 참가자 재생 절차](호스트_기반_Windows_Android_앱_구현_계획.md#3단계-서버-없이-참가자-화면-재생)로 카메라·색·저울·사탕 회전·미니맵을 대조합니다.
+- [x] **3-3. 재생 자료**　`tests/fixtures/core/`에 초기 설정, 참가자, 틱별 입력, 기대 상태·이벤트·결과를 둡니다. 통신용 `hostGeneration`, `routeVersion`은 경기 본문과 분리합니다. C++과 TypeScript·C#에서 같은 메시지를 읽고 쓰도록 정상·누락·중복·역순 사례를 제공합니다.
+- [x] **3-4. 표시 경로**　[Windows 그리기](../src/WindowsGameClient.cpp#L444)와 [Android 프레임 처리](../android/stage7/app/src/main/cpp/AndroidGameClient.cpp#L648)의 직접 월드 참조를 `WorldView` 생성부로 모읍니다. 로컬 상태와 저장한 스냅샷을 같은 렌더러에 연결합니다. [기존 참가자 재생 절차](호스트_기반_Windows_Android_앱_구현_계획.md#3단계-서버-없이-참가자-화면-재생)로 카메라·색·저울·사탕 회전·미니맵을 대조합니다.
 
 **완료 기준**　`CoreProtocolTest`에서 직렬화 왕복, 잘못된 자료 거절, 이벤트 중복 제거를 확인합니다. 두 앱에서 로컬 물리를 돌리지 않고 같은 재생 자료를 표시합니다. 이 자료와 스키마를 웹·서버 담당자에게 전달할 수 있습니다.
 
+- [ ] **3-4 기기 검증**　Android ARM64에서 동일한 파일로 재생하고 첫 진입·재진입, 카메라·색·저울·사탕·미니맵을 대조합니다.
+
 ## 4단계. 한 Jolt 월드에 여러 플레이어 등록
 
-- [ ] **4-1. 소유권**　`MultiplayerWorld` 한 개에 시계·물리·맵·AI·소환기·난수 상태를 둡니다. [RuntimeSession](../src/RuntimeSession.h)의 시계와 개인 규칙을 분리하고 `playerId`별로 모터·`Session`·이동축·입력 기록을 둡니다. 플레이어 수만큼 `Game::Advance()`를 호출하지 않습니다.
-- [ ] **4-2. 캐릭터**　[PhysicsWorld.h](../src/PhysicsWorld.h)의 단일 플레이어 API를 유지하면서 ID를 받는 등록·이동·크기 변경·제거 경로를 추가합니다. [Jolt 접촉 콜백](../src/JoltWorld.cpp#L484-L510)에서 접촉한 캐릭터를 식별해 접지·천장·충돌 기록을 분리합니다. 캐릭터 교체·삭제 때 이전 참조를 해제합니다.
-- [ ] **4-3. 흡수와 맵**　[이동 후 즉시 흡수하는 코드](../src/JoltWorld.cpp#L802-L862)를 틱별 후보 수집으로 변경합니다. [JellyAbsorption](../src/JellyAbsorption.cpp)에 획득 대상 ID를 연결합니다. 초기 젤리는 원본 ID, 소환 젤리는 경기별 고유 ID를 사용합니다. 우유·푸딩·저울 접촉과 퇴장 시 복구는 [기존 4단계 세부 항목](호스트_기반_Windows_Android_앱_구현_계획.md#4단계-jolt-월드-하나에-여러-플레이어-등록)을 따릅니다.
-- [ ] **4-4. 시간 처리**　[FrameClock](../src/FrameClock.h)의 누적 방식을 참고해 온라인에서는 호스트의 단조 시계 한 개로 틱을 진행합니다. 틱마다 입력 선택 → 이동과 물리 준비 → 물리·AI → 접촉·흡수 → 규칙 → 상태 확정 순서를 시험합니다. 기존 싱글플레이와 달라지는 이동 거리·점프 정점·착지 시각은 별도로 기록합니다.
+- [x] **4-1. 소유권**　[GameCore](../src/GameCore.cpp)가 경기 시계·입력 기록과 [MultiplayerWorld](../src/MultiplayerWorld.cpp) 한 개를 소유합니다. 물리·맵·AI·소환기·난수 상태를 공유합니다. [RuntimeSession](../src/RuntimeSession.h)의 시계와 개인 규칙을 분리하고 `playerId`별로 모터·`Session`·이동축·입력 기록을 둡니다. 플레이어 수만큼 `Game::Advance()`를 호출하지 않습니다.
+- [x] **4-2. 캐릭터**　[PhysicsWorld.h](../src/PhysicsWorld.h)의 단일 플레이어 API를 유지하면서 ID를 받는 등록·이동·크기 변경·제거 경로를 추가합니다. [Jolt 접촉 콜백](../src/JoltWorld.cpp#L129)에서 접촉한 캐릭터를 식별해 접지·천장·충돌 기록을 분리합니다. 캐릭터 교체·삭제 때 이전 참조를 해제합니다.
+- [x] **4-3. 흡수와 맵**　[틱별 후보 판정](../src/JoltWorld.cpp#L867)으로 획득자를 정합니다. 오프라인 싱글플레이의 즉시 흡수는 유지합니다. [JellyAbsorption](../src/JellyAbsorption.cpp)에 획득 대상 ID를 연결합니다. 초기 젤리는 원본 ID, 소환 젤리는 경기별 고유 ID를 사용합니다. 우유·푸딩·저울 접촉과 퇴장 시 복구는 [기존 4단계 세부 항목](호스트_기반_Windows_Android_앱_구현_계획.md#4단계-jolt-월드-하나에-여러-플레이어-등록)을 따릅니다.
+- [x] **4-4. 시간 처리**　[FrameClock](../src/FrameClock.h)의 누적 방식을 참고해 온라인에서는 호스트의 단조 시계 한 개로 틱을 진행합니다. 틱마다 입력 선택 → 이동과 물리 준비 → 물리·AI → 접촉·흡수 → 규칙 → 상태 확정 순서를 시험합니다. 기존 싱글플레이와 달라지는 이동 거리·점프 정점·착지 시각은 별도로 기록합니다.
 
-**완료 기준**　`MultiplayerWorldTest`로 두 명의 반대 방향 이동, 한 명만 성장·점프, 같은 틱의 동시 획득, 흡수 중 퇴장, 퇴장한 캐릭터의 지연 입력 폐기를 확인합니다. 동일 입력을 30·60 FPS로 재생해 고정 스텝 수와 소환 횟수를 비교합니다. 일반 젤리 공유 여부와 동률 기준은 합의 전까지 시험안으로 표시합니다.
+**완료 기준**　[MultiplayerWorldTest](../tests/MultiplayerWorldTest.cpp)로 두 명의 반대 방향 이동, 한 명만 성장·점프, 같은 틱의 동시 획득, 흡수 중 퇴장, 퇴장한 캐릭터의 지연 입력 폐기를 확인합니다. 동일 입력을 30·60 FPS로 재생해 고정 스텝 수와 소환 횟수를 비교합니다. 일반 젤리 공유 여부와 동률 기준은 합의 전까지 시험안으로 표시합니다.
 
 ## 5단계. 네 게임 모드의 판정을 공통 코어로 이전
 
@@ -87,10 +92,12 @@
 | 5-3. 서바이벌 | 발판 상태와 Jolt 충돌 활성화를 같은 틱에서 갱신합니다. 획득·낙하·레벨 감소·안전 복귀·탈락을 처리합니다. | 발판 소멸 직전 점프, 두 번째 획득 성장, Lv.1 탈락과 Lv.2 복귀 |
 | 5-4. 색채우기 | [JellyAgent](../src/JellyAgent.cpp)와 [NavMesh](../src/NavMesh.cpp)를 활용해 이동을 검증합니다. 접촉 시 소유권과 색을 바꾸고 소유 수로 점수를 계산합니다. | 재접촉 중복 방지, 소유권 교환 시 양쪽 점수, 일반 성장 비활성화 |
 
-- [ ] 모드별로 시작·틱·접촉·퇴장·종료 처리를 분리합니다. 공통 이동·충돌 계산은 공유합니다. 모드가 바뀌면 감속·보호·소유권·발판·예약 상태를 해제합니다.
-- [ ] `tests/fixtures/core/`에 서버·웹의 원본 커밋과 함수명, 입력, 기대값, C++ 결과를 연결합니다. 호스트 판정으로 바뀌며 의도적으로 달라지는 결과는 합의 내용과 함께 기록합니다. 앱 UI와 웹에는 계산한 결과와 시각을 전달합니다.
+- [x] 모드별로 시작·틱·접촉·퇴장·종료 처리를 분리합니다. 공통 이동·충돌 계산은 공유합니다. 모드가 바뀌면 감속·보호·소유권·발판·예약 상태를 해제합니다.
+- [x] [모드별 시험 자료](../tests/fixtures/core/mode-cases.json)에 서버·웹의 원본 커밋과 함수명, 입력, 기대값, C++ 검사 함수를 연결했습니다. 앱·웹에서 읽을 수 있도록 결과와 시각을 공통 스냅샷에 담았습니다. 동점 처리 등 [로컬 판정과 원본의 차이](CPP_공통_게임_코어_5단계_구현_및_검증.md)는 팀 합의 전의 시험 기준입니다. 웹으로 실제 전송하는 작업은 6단계에 포함합니다.
 
 **완료 기준**　`ClassicHostReplayTest`에서 키보드 한 명과 저장 입력 한 명으로 한 경기를 완주합니다. `ModeRulesTest`에서 나머지 세 모드와 모드 전환을 검증합니다. 서버가 없어도 승자·순위와 종료 사유를 재현할 수 있어야 합니다.
+
+**검증 결과**　[ClassicHostReplayTest](../tests/ClassicHostReplayTest.cpp)는 저울 위치와 목표를 고정한 시험 맵에서 키보드 입력 경로에 자동 입력을 넣어 34틱에 두 명의 성공을 확인했습니다. [ModeRulesTest](../tests/ModeRulesTest.cpp)는 규칙별 경계값과 같은 코어에서 네 모드를 두 경기씩 실행하는 시험을 통과했습니다. Windows Jolt 12/12, 코어 단독 9/9, PhysX 5/5가 통과했고 Android ARM64 Release APK를 빌드했습니다.
 
 ## 6단계. Windows·Android 호스트와 참가자 연결
 
@@ -174,7 +181,7 @@
 
 ## 빌드 및 작업 완료 기록
 
-[기존 빌드 절차](호스트_기반_Windows_Android_앱_구현_계획.md#구현-후-빌드와-검증-기록)와 [CMake 프리셋](../CMakePresets.json)을 사용합니다. 아래 첫 블록은 기존 구성이 준비된 환경용입니다. 두 번째 블록은 **2단계 옵션 추가 및 7단계 타깃 구현 이후**의 실행 예시입니다.
+[기존 빌드 절차](호스트_기반_Windows_Android_앱_구현_계획.md#구현-후-빌드와-검증-기록)와 [CMake 프리셋](../CMakePresets.json)을 사용합니다. 아래 첫 블록은 기존 구성이 준비된 환경용입니다. 두 번째 블록은 현재 **코어 전용 Jolt 빌드**의 실행 예시입니다.
 
 ```powershell
 # 기존 Windows x64 Release
@@ -189,7 +196,7 @@ ctest --test-dir build/vs2022-x64 -C Release --output-on-failure
 # 콘텐츠 추출 폴더와 Jolt 5.7.0 상위 폴더를 실제 환경에 맞춥니다.
 $content = (Resolve-Path '.\build\stage6-20261203\release-package\content').Path
 $dependencies = (Resolve-Path '.\build\stage7').Path
-cmake --preset vs2022-x64 -B build/core-jolt -DJELLYGAME_USE_JOLT=ON -DJELLYGAME_BUILD_CLIENT=OFF -DBUILD_TESTING=ON "-DSTAGE7_DEPENDENCIES=$dependencies" "-DJELLYGAME_STAGE9_CONTENT=$content"
+cmake --preset vs2022-x64 -B build/core-jolt -DJELLYGAME_USE_JOLT=ON -DJELLYGAME_BUILD_CLIENT=OFF -DBUILD_TESTING=ON -DJELLYGAME_REQUIRE_REPLAY=ON "-DSTAGE7_DEPENDENCIES=$dependencies" "-DJELLYGAME_STAGE9_CONTENT=$content"
 cmake --build build/core-jolt --config Release
 ctest --test-dir build/core-jolt -C Release -N
 ctest --test-dir build/core-jolt -C Release --output-on-failure
