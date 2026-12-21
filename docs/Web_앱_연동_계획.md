@@ -1,133 +1,128 @@
 # JellyGame Web·Windows·Android 연동 계획
 
-**첫 통합 목표**는 웹 브라우저와 Windows 앱이 같은 방에서 서로의 이동과 점프를 보고, 한 젤리를 동시에 흡수하려 할 때 같은 사람에게만 점수가 오르는 것을 확인하는 것입니다. 이어서 Android 실기기를 같은 방에 연결하고 중간 참가와 재접속까지 검증합니다.
+**첫 통합 목표**는 Web·Windows·Android 사용자가 같은 대기실에서 준비와 투표를 마치고, 클래식 경기에서 서로의 이동·점프와 클리어 순위를 확인한 뒤 대기실로 돌아오는 것입니다. 세 기기 모두 투표가 시작되기 전에 입장합니다. 나머지 세 모드의 판정과 화면은 별도로 검증합니다.
 
-이 문서는 [게임 시스템 확장 계획](게임_시스템_확장_계획.md#3-멀티플레이어-io-모드)과 [.io 클라이언트 개발 계획](멀티플레이어_io_클라이언트_개발_계획.md)을 웹까지 확장합니다. 기존 싱글플레이는 유지합니다. 첫 온라인 모드에서는 중립 젤리를 흡수해 성장하고 방 안에서 점수로 경쟁합니다. 플레이어 간 흡수와 계정·전적·영구 랭킹 저장은 별도 범위입니다.
+기준은 [JellyPang `ef9223c`](https://github.com/whalsgurdlsep/JellyPang/tree/ef9223c2e42d439fc206db676ed15f2f5c55540d)의 서버 코드와 함께 배포되는 웹 브릿지입니다. 이 문서는 코드에서 확인한 동작과 통합 시험 계획을 구분합니다. 앱 코드는 `1835dbe` 기준이며 실제 서버 접속과 세 플랫폼의 동시 플레이는 아직 검증하지 않았습니다. 앱 구현 순서는 [멀티플레이어 .io 클라이언트 개발 계획](멀티플레이어_io_클라이언트_개발_계획.md)에 정리합니다.
 
-## 1. 현재 확인한 호환 범위
+## 1. 연동 구조와 역할
 
-비교 기준은 JellyGame-OpenGL `a98870f`와 [JellyGameWeb `4e9955e`](https://github.com/SeongwanChoi/JellyGameWeb/tree/4e9955e7d3a4c9cdce47b28b64d62c4a8b7385d2)입니다. 두 저장소의 소스와 데이터를 비교했습니다. 세 플랫폼의 실제 통신과 다중 플레이어 물리 처리는 아직 검증하지 않았습니다.
-
-| 비교 항목 | 확인 결과 | 연동에 미치는 영향 |
-| --- | --- | --- |
-| 맵과 배치 | 앱의 `Simulation.zip`에서 추출한 `content/play.json`과 웹의 [play.json](https://github.com/SeongwanChoi/JellyGameWeb/blob/4e9955e7d3a4c9cdce47b28b64d62c4a8b7385d2/public/content/play.json)을 파싱해 비교했습니다. 월드 오브젝트 425개, 충돌체 253개, 초기 젤리 55개가 대응하며 충돌체와 젤리 ID가 모두 일치합니다. | 초기 개체를 기존 ID로 연결할 수 있습니다. 소환기가 생성하는 젤리는 서버가 별도 ID를 발급합니다. |
-| 리소스 | 두 JSON에서 값이 다른 항목은 텍스처와 하늘 이미지 경로였습니다. 웹은 [가져오기](https://github.com/SeongwanChoi/JellyGameWeb/blob/4e9955e7d3a4c9cdce47b28b64d62c4a8b7385d2/scripts/import-opengl-content.mjs)와 [웹용 변환](https://github.com/SeongwanChoi/JellyGameWeb/blob/4e9955e7d3a4c9cdce47b28b64d62c4a8b7385d2/scripts/convert-web-assets.mjs)을 거칩니다. | 원본 JSON 전체의 바이트 비교로 호환 여부를 판단하면 웹용 이미지 경로 때문에 실패합니다. 외부 충돌 메시 파일의 일치 여부는 별도 검사합니다. |
-| 좌표 | [C++ UnitySpace](../src/UnitySpace.h)와 [웹 UnitySpace](https://github.com/SeongwanChoi/JellyGameWeb/blob/4e9955e7d3a4c9cdce47b28b64d62c4a8b7385d2/src/engine/UnitySpace.ts#L55-L62)는 Unity 위치의 Z축을 반전합니다. | 변환된 런타임 월드 좌표를 전송합니다. 수신 측에서 Z축을 다시 반전하지 않습니다. |
-| 이동·점프 | [C++ 이동축](../src/GameSimulation.cpp) 보정 속도는 초당 3이며 [웹 이동축](https://github.com/SeongwanChoi/JellyGameWeb/blob/4e9955e7d3a4c9cdce47b28b64d62c4a8b7385d2/src/engine/Game.ts#L44-L53)은 가속 14, 감속 20입니다. [웹 이동 처리](https://github.com/SeongwanChoi/JellyGameWeb/blob/4e9955e7d3a4c9cdce47b28b64d62c4a8b7385d2/src/engine/Rules.ts#L707-L758)는 입력 강도와 점프 유예 시간을 사용하며 [C++ 처리](../src/PlayerMotor.cpp)와 다릅니다. | 온라인에서는 보정 전 입력을 보내고 서버가 이동과 점프를 판정합니다. 같은 시드와 입력만으로 결과가 같다고 가정하지 않습니다. |
-
-기존 [C#·Jolt 로컬 시험](게임_시스템_확장_계획.md#전용-서버-후보와-가능성-검토)에서는 C#에서 C++ DLL을 호출해 단일 월드를 만들고 물리 3스텝 후 상태를 읽어 해제했습니다. 현재 [Game](../src/GameSimulation.h)과 [PhysicsWorld](../src/PhysicsWorld.h)는 플레이어 한 명을 전제로 합니다. 여러 명의 이동과 접촉을 한 월드에서 처리하는 작업이 남아 있습니다.
-
-## 2. 제안 구조와 담당 범위
-
-세 클라이언트가 같은 전용 서버에 접속합니다. 방마다 하나의 Jolt 월드에서 판정을 확정하고 각 기기는 자기 화면에 필요한 장면을 그립니다.
+각 기기는 **내 캐릭터를 로컬에서 이동시킨 뒤 결과를 전송**합니다. 서버는 참가자별 상태를 모아 방에 전송하고 경기 진행과 모드별 판정을 맡습니다. [기존 확장 계획](게임_시스템_확장_계획.md#전용-서버-후보와-가능성-검토)의 C++·Jolt 서버와 입력 재처리 방식은 별도 설계안입니다.
 
 ```mermaid
 flowchart TB
-    W["Windows · C++ · OpenGL"] <-->|WSS| H
-    A["Android · C++ · Vulkan"] <-->|WSS| H
-    B["Web · TypeScript · WebGL 2"] <-->|WSS| H
-    subgraph Server["전용 서버"]
-        H["C# · ASP.NET Core · 접속 및 방 관리"] <-->|"입력 묶음 / 상태와 이벤트"| S["C++ · Jolt · 방별 시뮬레이션"]
+    W["Windows · C++ · OpenGL"]
+    A["Android · C++ · Vulkan"]
+    B["Web · WebGL 2 · jelly-mp-bridge.js"]
+    subgraph Server["JellyPang · ASP.NET Core"]
+        H["REST /api/rooms · WebSocket /ws/jelly"]
+        M["방 · 준비 · 투표 · 시간 · 순위"]
+        G["플레이어 상태 취합 · 모드별 판정"]
+        H <--> M
+        M <--> G
     end
-    D["맵 · 충돌 메시 · 탐색 데이터"] --> S
+    W <--> H
+    A <--> H
+    B <--> H
 ```
 
-| 담당 | 구현 범위 |
+| 담당 | 현재 구조와 연동 작업 |
 | --- | --- |
-| 서버 호스트 | C#에서 연결과 플레이어 ID를 연결하고 방 입장·퇴장·재접속을 관리합니다. 입력을 방별로 모아 C ABI로 전달하고 확정 점수로 순위를 계산합니다. |
-| 서버 시뮬레이션 | C++에서 플레이어별 모터·경기 상태·접촉을 관리합니다. 방의 물리, 젤리 AI, 소환 시계는 틱마다 한 번씩 진행합니다. 흡수·색·크기·점수와 움직이는 지형·사탕의 상태를 확정합니다. |
-| Windows·Android | C++ 네트워크 모듈과 온라인 세션을 공유합니다. 키보드·터치 입력을 전송하고 OpenGL과 Vulkan 렌더러에 같은 형식의 그리기 데이터를 넘깁니다. |
-| Web | TypeScript에서 브라우저 WebSocket으로 같은 메시지를 처리합니다. WebGL 렌더러와 기존 입력·UI를 활용하고 탭 비활성화와 복귀를 처리합니다. |
-| 공동 | 통신 규격, 맵 버전 생성 기준, 예제 메시지와 기대 결과를 함께 관리합니다. C++·TypeScript·C#에서 같은 샘플을 읽고 결과를 비교합니다. |
+| 서버 | C#과 `System.Net.WebSockets`를 사용합니다. 방 입장, 시간, 투표·추첨, 스냅샷, 모드별 판정과 순위를 관리합니다. [프로젝트 파일](https://github.com/whalsgurdlsep/JellyPang/blob/ef9223c2e42d439fc206db676ed15f2f5c55540d/WebsocketServer/WebsocketServer/WebsocketServer.csproj)의 대상은 `net7.0`입니다. |
+| Web | 서버가 페이지에 [브릿지를 삽입](https://github.com/whalsgurdlsep/JellyPang/blob/ef9223c2e42d439fc206db676ed15f2f5c55540d/WebsocketServer/WebsocketServer/Program.cs#L57-L83)합니다. 브릿지가 게임 상태를 읽어 전송하고 원격 캐릭터와 로비를 표시합니다. 통신 호환성은 [브릿지 구현](https://github.com/whalsgurdlsep/JellyPang/blob/ef9223c2e42d439fc206db676ed15f2f5c55540d/WebsocketServer/WebsocketServer/wwwroot/jelly-mp-bridge.js)과 대조합니다. |
+| Windows·Android | 공용 C++에서 REST와 WebSocket, 경기 단계, 상태 변환을 처리합니다. 기기별 입력과 로컬 물리, 렌더러는 유지하고 원격 캐릭터와 모드별 서버 데이터를 추가합니다. |
 
-기존 앱 계획의 GameNetworkingSockets는 후보로 남아 있습니다. 웹을 포함한 첫 시험에는 브라우저가 기본 제공하는 [WebSocket](https://developer.mozilla.org/en-US/docs/Web/API/WebSockets_API/Writing_WebSocket_client_applications)을 세 플랫폼에 공통 적용합니다. 외부 환경에서는 HTTPS로 웹을 제공하고 WSS로 접속합니다. C++ 라이브러리는 Windows와 Android에서 인증서 검증, 연결 종료, 재접속을 시험한 뒤 선정합니다.
+### 기존 게임 데이터의 호환 범위
 
-## 3. 통신 규격 초안
+아래는 앱의 `Simulation.zip`과 JellyGameWeb `4e9955e`를 비교한 결과입니다. [서버에 포함된 play.json](https://github.com/whalsgurdlsep/JellyPang/blob/ef9223c2e42d439fc206db676ed15f2f5c55540d/JellyGameWeb-main/public/content/play.json)도 같은 웹 파일과 Git 객체 ID가 일치합니다. 맵 파일이 일치해도 실행 중의 물리·AI 상태까지 공유되지는 않습니다.
 
-첫 시험에는 기록과 대조가 쉬운 JSON을 사용합니다. 아래 메시지 이름과 필드는 설계안입니다. 서버와 클라이언트 담당자가 합의한 샘플을 버전별로 보관합니다.
-
-| 방향 | 메시지 | 처리 기준 |
+| 비교 항목 | 확인 결과 | 연동에 미치는 영향 |
 | --- | --- | --- |
-| 클라이언트 → 서버 | `JoinRoom` | `roomId`, `protocolVersion`, `mapVersion`, `clientBuild`를 보냅니다. 호환되지 않으면 서버가 입장을 거절하고 이유를 돌려줍니다. |
-| 서버 → 클라이언트 | `JoinAccepted` | `playerId`, 방 인스턴스 ID, 재접속 토큰과 기준 틱을 받습니다. 해당 틱의 전체 상태를 적용한 뒤 조작을 시작합니다. |
-| 클라이언트 → 서버 | `PlayerInput` | 입력 순번, 카메라 기준 이동축과 새 점프 이벤트를 보냅니다. 서버는 연결에서 플레이어를 식별합니다. 위치·점수·레벨 변경 명령은 받지 않습니다. |
-| 서버 → 클라이언트 | `WorldSnapshot` | 서버 틱과 수신자별 마지막 처리 입력 순번, 플레이어·젤리·동적 오브젝트 상태를 보냅니다. 입장과 복귀 시에는 항상 전체 상태를 보냅니다. |
-| 서버 → 클라이언트 | `PlayerJoined`, `PlayerLeft`, `JellySpawned`, `JellyAbsorbed` | 틱, 이벤트 ID와 대상 ID를 보냅니다. 흡수 완료 시 획득자와 확정 점수를 포함합니다. 같은 이벤트의 연출은 한 번만 재생합니다. |
-| 서버 → 클라이언트 | `Ranking` | 산정 틱과 플레이어별 확정 점수·순위를 보냅니다. |
-| 클라이언트 → 서버 | `Reconnect` | 재접속 토큰을 보냅니다. 복구가 가능하면 최신 전체 상태로 교체하고, 만료되면 방 선택 화면으로 돌아갑니다. |
+| 맵과 배치 | 앱의 `Simulation.zip`에서 추출한 `content/play.json`과 웹의 [play.json](https://github.com/SeongwanChoi/JellyGameWeb/blob/4e9955e7d3a4c9cdce47b28b64d62c4a8b7385d2/public/content/play.json)을 파싱해 비교했습니다. 월드 오브젝트 425개, 충돌체 253개, 초기 젤리 55개가 대응하며 충돌체와 젤리 ID가 모두 일치합니다. | 원본 ID는 에셋 대조에 사용합니다. 일반 젤리의 네트워크 ID는 제공되지 않습니다. |
+| 리소스 | 두 JSON에서 값이 다른 항목은 텍스처와 하늘 이미지 경로였습니다. 웹은 [가져오기](https://github.com/SeongwanChoi/JellyGameWeb/blob/4e9955e7d3a4c9cdce47b28b64d62c4a8b7385d2/scripts/import-opengl-content.mjs)와 [웹용 변환](https://github.com/SeongwanChoi/JellyGameWeb/blob/4e9955e7d3a4c9cdce47b28b64d62c4a8b7385d2/scripts/convert-web-assets.mjs)을 거칩니다. | 원본 JSON 전체의 바이트 비교로 호환 여부를 판단하면 웹용 이미지 경로 때문에 실패합니다. 외부 충돌 메시 파일의 일치 여부는 별도 검사합니다. |
+| 좌표 | [C++ UnitySpace](../src/UnitySpace.h)와 [웹 UnitySpace](https://github.com/SeongwanChoi/JellyGameWeb/blob/4e9955e7d3a4c9cdce47b28b64d62c4a8b7385d2/src/engine/UnitySpace.ts#L55-L62)는 Unity 위치의 Z축을 반전합니다. | 변환된 런타임 월드 좌표를 전송합니다. 수신 측에서 Z축을 다시 반전하지 않습니다. |
+| 이동·점프 | [C++ 이동축](../src/GameSimulation.cpp) 보정 속도는 초당 3이며 [웹 이동축](https://github.com/SeongwanChoi/JellyGameWeb/blob/4e9955e7d3a4c9cdce47b28b64d62c4a8b7385d2/src/engine/Game.ts#L44-L53)은 가속 14, 감속 20입니다. [웹 이동 처리](https://github.com/SeongwanChoi/JellyGameWeb/blob/4e9955e7d3a4c9cdce47b28b64d62c4a8b7385d2/src/engine/Rules.ts#L707-L758)는 입력 강도와 점프 유예 시간을 사용하며 [C++ 처리](../src/PlayerMotor.cpp)와 다릅니다. | 각 기기가 계산한 위치를 전송하므로 조작감과 이동 거리 차이는 별도로 측정합니다. |
 
-### 입력과 상태의 표현
+## 2. 접속과 방 입장
 
-- **이동**은 카메라 기준 오른쪽과 전방을 각각 `moveX`, `moveY`의 양수 방향으로 정하고 각 축을 −1~1로 제한합니다. 서버가 맵의 카메라 방향을 적용합니다. 점프는 새로 누를 때만 `jumpId`를 발급합니다. 이미 처리한 순번이나 점프 ID는 중복 적용하지 않습니다.
-- **위치와 회전**은 런타임 월드 단위의 `[x, y, z]`와 쿼터니언 `[x, y, z, w]` 순서로 전송합니다. C++에서는 GLM 생성자 인수 순서에 맞게 꺼내 씁니다. 색상은 0~255 범위의 RGB 세 값으로 표현합니다.
-- **개체 식별**에는 초기 젤리의 원본 문자열 ID와 서버가 발급한 동적 ID를 구분해 사용합니다. 배열 인덱스는 개체의 수명을 보장하지 못하므로 전송하지 않습니다.
-- **맵 버전**에는 배치, 충돌체와 참조 메시, 탐색 데이터, 소환 설정 및 판정 규칙을 반영합니다. 이미지·오디오 변환은 제외합니다. 웹과 앱의 빌드 과정에서 같은 원본의 버전 정보를 함께 배포합니다.
+개발 프로필의 기본 주소는 [`http://localhost:5000`](https://github.com/whalsgurdlsep/JellyPang/blob/ef9223c2e42d439fc206db676ed15f2f5c55540d/WebsocketServer/WebsocketServer/Properties/launchSettings.json)입니다. 같은 PC의 앱은 `ws://localhost:5000/ws/jelly`에 접속합니다. Android 실기기에서는 서버가 외부 연결을 받도록 설정된 테스트 호스트의 주소를 사용합니다. 배포용 HTTPS·WSS 주소와 인증서 구성은 별도 확인 대상입니다.
 
-아래는 입력 한 건과 그 입력을 처리한 뒤의 상태 일부를 보여 주는 예시입니다. 수치는 시험용이며 실제 경기 기록은 아닙니다.
+| 용도 | 경로와 처리 |
+| --- | --- |
+| 서버 시간·모드 | `GET /api/time`, `GET /api/modes`로 `serverTimeMs`와 모드 목록을 읽습니다. |
+| 방 목록·상세 | `GET /api/rooms`의 `rooms[]`에서 `id`, `label`, `gamePlayers`, `joinable`, `phase`를 표시합니다. 상세는 `GET /api/rooms/{roomId}`입니다. |
+| 방 생성 | `POST /api/rooms`에 선택 필드 `roomId`, `label`, `waitSeconds`를 보내고 응답의 `room.id`를 입장에 사용합니다. 기본 방은 `server-1`부터 `server-3`까지입니다. |
+| 준비·투표 | `/api/rooms/{roomId}` 아래에 `POST` 방식의 `/ready`, `/vote`, `/start`가 있습니다. 앱의 일반 준비·투표는 웹과 같이 연결된 소켓에서 보냅니다. 같은 조작을 REST로 중복 전송하지 않습니다. |
+| 게임과 채팅 | 게임은 `/ws/jelly` 한 연결에서 채팅도 처리합니다. `/ws`는 채팅 기본 경로이며 `/ws/game`은 별도 2D 게임용입니다. |
+
+근거는 [서버 라우팅](https://github.com/whalsgurdlsep/JellyPang/blob/ef9223c2e42d439fc206db676ed15f2f5c55540d/WebsocketServer/WebsocketServer/Program.cs#L117-L206)과 [웹 접속 절차](https://github.com/whalsgurdlsep/JellyPang/blob/ef9223c2e42d439fc206db676ed15f2f5c55540d/WebsocketServer/WebsocketServer/wwwroot/jelly-mp-bridge.js#L2764-L2785)입니다. 소켓이 열리면 아래와 같이 UTF-8 JSON 텍스트 메시지를 보냅니다. 예시 값은 설명용입니다.
+
+```json
+{"type":"join","nickname":"Player01","room":"server-1","clientType":"game"}
+```
+
+- 성공하면 `welcome.playerId`를 내 ID로 저장합니다. `room`, `players`, `phase`, `modes`, `targetColor`, `targetScaleLevel`과 시간·준비 정보를 반영합니다. 방 목록의 `id`가 입장 요청의 `room`에 들어갑니다.
+- [입장 판정](https://github.com/whalsgurdlsep/JellyPang/blob/ef9223c2e42d439fc206db676ed15f2f5c55540d/WebsocketServer/WebsocketServer/Services/JellyMultiplayerService.cs#L966-L980)은 신규 게임 참가자를 `waiting`에서만 받습니다. 목록을 본 뒤 투표가 시작되면 `join_rejected`와 `ROOM_ALREADY_STARTED`가 올 수 있습니다. 방 목록으로 돌아가 다시 조회합니다.
+- 방 변경은 `change_room`으로 요청합니다. 연결이 종료되면 서버가 [플레이어를 제거](https://github.com/whalsgurdlsep/JellyPang/blob/ef9223c2e42d439fc206db676ed15f2f5c55540d/WebsocketServer/WebsocketServer/Services/JellyMultiplayerService.cs#L761-L807)합니다. 다시 연결하면 새 ID를 받으며 진행 중인 경기의 자리와 점수 복구는 지원하지 않습니다.
+
+## 3. WebSocket 메시지와 시간
+
+[수신 핸들러](https://github.com/whalsgurdlsep/JellyPang/blob/ef9223c2e42d439fc206db676ed15f2f5c55540d/WebsocketServer/WebsocketServer/Handlers/JellyWebSocketHandler.cs#L115-L209)와 [JSON 모델](https://github.com/whalsgurdlsep/JellyPang/blob/ef9223c2e42d439fc206db676ed15f2f5c55540d/WebsocketServer/WebsocketServer/Models/JellyMultiplayerModels.cs#L67-L158)에서 정의한 이름을 사용합니다. 아래는 웹이 전송하는 `state` 형식입니다.
 
 ```json
 {
-  "type": "PlayerInput",
-  "sequence": 152,
-  "moveX": 1.0,
-  "moveY": 0.0,
-  "jump": true,
-  "jumpId": 12
+  "type": "state",
+  "x": 12.5, "y": 2.0, "z": -8.3, "yaw": 1.57,
+  "scale": 2.0, "scaleLevel": 1,
+  "r": 255, "g": 120, "b": 50,
+  "anim": "move", "score": 300, "cleared": false
 }
 ```
 
-```json
-{
-  "type": "WorldSnapshot",
-  "tick": 1005,
-  "lastProcessedInput": 152,
-  "players": [
-    { "id": "p1", "position": [12.5, 2, -8.3], "rotation": [0, 0, 0, 1],
-      "motion": "Jump", "level": 2, "scale": 3, "color": [255, 100, 50], "score": 500 }
-  ],
-  "jellies": [
-    { "id": "spawn-24", "position": [15, 1, -9], "state": "Available" }
-  ]
-}
-```
+| 구간 | 클라이언트 → 서버 | 서버 → 클라이언트 |
+| --- | --- | --- |
+| 입장·참가자 | `join`, `change_room`(별칭 `switch_server`) | `welcome`, `join_rejected`, `room_list`, `user_list`, `player_left` |
+| 진행 | `ready_vote`의 `ready`, `vote_mode`의 `modeId`, 별도 투표 시작 요청 `force_start` | `ready_update`, `vote_update`, `phase_update` |
+| 캐릭터 | `state` | `players_snapshot`의 `players[]`와 현재 단계, 모드별 `survival` 또는 `colorPaint` |
+| 일반 젤리·클리어 | `jelly_eat`의 `x`, `y`, `z`와 `cleared`의 `stars`, `clearTime`(초), `restart` | `jelly_eaten`, `player_cleared`, `room_goal` |
+| 모드별 이벤트 | `survival_fall`, `survival_eat_jelly`의 `jellyId` | `player_eaten`, `survival_respawn`, `survival_eliminated`, `survival_jelly_eaten`, `jelly_painted` |
+| 시간·채팅 | `ping`의 `clientTimeMs`, `chat`의 `content` | `pong`, `chat`, `system`, `error` |
 
-### 동시 흡수와 재접속
+- **상태 전송**은 웹의 [기본 50ms 간격](https://github.com/whalsgurdlsep/JellyPang/blob/ef9223c2e42d439fc206db676ed15f2f5c55540d/WebsocketServer/WebsocketServer/wwwroot/jelly-mp-bridge.js#L3371-L3397)을 앱의 초기 기준으로 삼습니다. 위치는 런타임 좌표, `yaw`는 Y축 각도(라디안), RGB는 0~255, `anim`은 `idle`, `move`, `jump`, `fail`입니다. [웹의 모드별 송신](https://github.com/whalsgurdlsep/JellyPang/blob/ef9223c2e42d439fc206db676ed15f2f5c55540d/WebsocketServer/WebsocketServer/wwwroot/jelly-mp-bridge.js#L3124-L3164)과 [서버 반영 범위](https://github.com/whalsgurdlsep/JellyPang/blob/ef9223c2e42d439fc206db676ed15f2f5c55540d/WebsocketServer/WebsocketServer/Services/JellyMultiplayerService.cs#L1381-L1462)를 함께 대조합니다.
+- **상태 수신**은 [20Hz 스냅샷](https://github.com/whalsgurdlsep/JellyPang/blob/ef9223c2e42d439fc206db676ed15f2f5c55540d/WebsocketServer/WebsocketServer/Services/JellyMultiplayerService.cs#L1891-L1915) 기준입니다. 서버가 전송 중이면 [한 회차를 생략](https://github.com/whalsgurdlsep/JellyPang/blob/ef9223c2e42d439fc206db676ed15f2f5c55540d/WebsocketServer/WebsocketServer/Services/JellyMultiplayerService.cs#L25-L42)할 수 있습니다. `players[].id`로 개체를 찾고 `name`을 표시합니다. [목록 순서](https://github.com/whalsgurdlsep/JellyPang/blob/ef9223c2e42d439fc206db676ed15f2f5c55540d/WebsocketServer/WebsocketServer/Services/JellyMultiplayerService.cs#L2960-L3008)는 모드별 순위에 따라 달라집니다. 일반 맵의 전체 젤리·사탕·지형 상태는 포함되지 않습니다.
+- **시간 동기화**에는 Unix 밀리초 단위의 `serverTimeMs`와 `ping`·`pong` 왕복 시간을 사용합니다. 웹의 기본 핑 간격은 4초입니다. 화면의 남은 시간은 보정한 서버 시각과 `phaseEndsAtMs`, `matchEndsAtMs`의 차이로 계산합니다. 서버 시각은 고유 이벤트 ID가 아닙니다.
 
-1. 서버가 젤리와 접촉한 플레이어를 모아 가장 먼저 접촉한 한 명에게 흡수를 예약합니다. 같은 틱의 동률 처리 규칙은 구현 전에 합의하고 재현 시험에 포함합니다.
-2. 흡수 중에는 젤리에 대상 플레이어 ID를 기록합니다. 완료 전에 대상이 연결을 끊으면 예약을 해제합니다. 완료된 경우에만 젤리를 제거하고 점수와 성장을 한 번 반영합니다.
-3. 클라이언트는 확정 점수를 그대로 표시합니다. 이벤트와 스냅샷에 같은 결과가 있어도 점수를 더하지 않습니다. 이미 적용한 상태보다 오래된 틱은 버립니다.
-4. 재접속하면 이전 연결의 미처리 입력과 보간 기록을 비우고 최신 전체 상태로 교체합니다. 사라진 젤리와 퇴장한 플레이어도 화면에서 제거합니다.
+## 4. 경기 진행과 모드별 판정
 
-## 4. 클라이언트 변경 지점
+일반 시작 절차는 `waiting → voting → roulette → countdown → playing → ended → waiting`입니다. 앱과 웹은 서버가 보낸 단계와 종료 시각을 따릅니다.
 
-싱글플레이는 기존 로컬 게임을 계속 갱신합니다. 온라인에서는 서버 상태를 화면에 필요한 데이터로 변환합니다. 두 경로가 같은 그리기 형식을 사용하면 서버가 준비되기 전에도 샘플 상태로 화면을 시험할 수 있습니다.
+| 단계 | 서버 처리 | 화면 동작 |
+| --- | --- | --- |
+| 대기 | 게임 참가자 2명 이상, 과반수 준비 시 기본 5초 후 투표합니다. 방별 대기 시간은 달라질 수 있습니다. | `readyCount`, `requiredMajority`, `readyPlayerIds`로 현재 준비 상황을 표시합니다. |
+| 투표 | 기본 10초입니다. 전원 투표하면 남은 시간을 최대 1.5초로 줄입니다. | `vote_update.selectedModeId`는 해당 투표자의 선택입니다. 투표 집계와 최종 당첨을 구분합니다. |
+| 룰렛·카운트다운 | 투표권 중 한 장을 추첨합니다. 무투표 시 각 모드에 한 장씩 배정합니다. 룰렛 4.5초, 카운트다운 3.4초입니다. | `rouletteTickets`, `winningTicketIndex`, 서버가 정한 `selectedModeId`로 연출합니다. 이탈로 `waiting`으로 돌아가면 연출을 취소합니다. |
+| 경기·결과 | 모드별 종료 조건을 적용하고 `ended`에서 기본 5초 뒤 대기실로 돌아갑니다. | `matchStartedAtMs`, `matchEndsAtMs`, `winnerId`, `winnerName`을 사용합니다. |
 
-| 위치 | 작업 |
+[모드 등록과 시간 상수](https://github.com/whalsgurdlsep/JellyPang/blob/ef9223c2e42d439fc206db676ed15f2f5c55540d/WebsocketServer/WebsocketServer/Services/JellyMultiplayerService.cs#L231-L322) · [투표 처리](https://github.com/whalsgurdlsep/JellyPang/blob/ef9223c2e42d439fc206db676ed15f2f5c55540d/WebsocketServer/WebsocketServer/Services/JellyMultiplayerService.cs#L1345-L1369) · [추첨과 경기 시작](https://github.com/whalsgurdlsep/JellyPang/blob/ef9223c2e42d439fc206db676ed15f2f5c55540d/WebsocketServer/WebsocketServer/Services/JellyMultiplayerService.cs#L1964-L2024) · [이탈 시 대기실 복귀 조건](https://github.com/whalsgurdlsep/JellyPang/blob/ef9223c2e42d439fc206db676ed15f2f5c55540d/WebsocketServer/WebsocketServer/Services/JellyMultiplayerService.cs#L2090-L2143)
+
+| 모드 | 제한 시간 | 클라이언트 계산·보고 | 서버 판정·공유 상태 |
+| --- | --- | --- | --- |
+| `classic` 클래식 | 150초 | 로컬 이동·일반 젤리·성장·저울 판정 후 `cleared`를 한 번 보냅니다. | 방 목표 색·레벨을 전달하고 [클리어 접수 순위](https://github.com/whalsgurdlsep/JellyPang/blob/ef9223c2e42d439fc206db676ed15f2f5c55540d/WebsocketServer/WebsocketServer/Services/JellyMultiplayerService.cs#L1559-L1618)를 정합니다. `state.cleared`만으로 순위가 등록되지 않습니다. |
+| `eat_battle` 잡아먹기 | 150초 | 로컬 성장에 따라 [이동 속도](https://github.com/whalsgurdlsep/JellyPang/blob/ef9223c2e42d439fc206db676ed15f2f5c55540d/WebsocketServer/WebsocketServer/wwwroot/jelly-mp-bridge.js#L3317-L3332)를 낮추고 포식 시 조작을 잠급니다. | [플레이어 간 포식](https://github.com/whalsgurdlsep/JellyPang/blob/ef9223c2e42d439fc206db676ed15f2f5c55540d/WebsocketServer/WebsocketServer/Services/JellyMultiplayerService.cs#L2172-L2245)으로 500점을 더하고 3초 후 부활, 부활 후 3.5초 보호를 적용합니다. 처치 수와 보호 종료 시각을 공유합니다. |
+| `survival` 비스킷 서바이벌 | 최대 240초 | 별도 발판 경기장에서 이동하고 낙하·젤리 접촉을 보고합니다. | [발판과 젤리](https://github.com/whalsgurdlsep/JellyPang/blob/ef9223c2e42d439fc206db676ed15f2f5c55540d/WebsocketServer/WebsocketServer/Models/JellyMultiplayerModels.cs#L387-L423)를 관리합니다. [젤리 두 개마다 성장](https://github.com/whalsgurdlsep/JellyPang/blob/ef9223c2e42d439fc206db676ed15f2f5c55540d/WebsocketServer/WebsocketServer/Services/JellyMultiplayerService.cs#L2555-L2580)하고 Lv.1 낙하는 탈락, 그 이상은 한 단계 낮춰 안전 발판에 복귀합니다. |
+| `color_paint` 색채우기 | 90초 | 내 이동을 전송하고 서버에서 받은 지정색과 젤리를 표시합니다. | [젤리 이동·색칠·소유권](https://github.com/whalsgurdlsep/JellyPang/blob/ef9223c2e42d439fc206db676ed15f2f5c55540d/WebsocketServer/WebsocketServer/Services/JellyMultiplayerService.cs#L2760-L2889)을 갱신합니다. 레벨 1, 크기 2로 고정하며 현재 소유 개수로 순위를 정합니다. |
+
+## 5. 통합 시험과 미해결 항목
+
+| 시험 | 성공 조건 |
 | --- | --- |
-| [공용 입력](../src/RuntimeSession.h) · [게임 세션](../src/GameClientSession.cpp) · [화면 전환](../src/ScreenFlow.h) | 온라인 세션을 분리하고 방 참가·로딩·플레이·재접속·퇴장을 연결합니다. 30 FPS에서 한 프레임을 두 번 갱신해도 점프를 한 번만 전송합니다. |
-| [Windows 실행기](../src/WindowsGameClient.cpp) | 한 명의 로컬 캐릭터를 읽는 경로를 플레이어 ID별 그리기로 확장합니다. 카메라와 내 HUD는 입장 시 받은 ID를 따릅니다. |
-| [Android 실행기](../android/stage7/app/src/main/cpp/AndroidGameClient.cpp) · [Vulkan 렌더러](../android/stage7/app/src/main/cpp/SdlGpuWorldRenderer.cpp) | 공용 세션에 터치 입력을 연결하고 원격 캐릭터와 젤리를 그립니다. [Manifest](../android/stage7/app/src/main/AndroidManifest.xml)에 [인터넷 권한](https://developer.android.com/develop/connectivity/network-ops/connecting)을 추가합니다. |
-| [웹 메인 루프](https://github.com/SeongwanChoi/JellyGameWeb/blob/4e9955e7d3a4c9cdce47b28b64d62c4a8b7385d2/src/main.ts#L580-L761) · [웹 게임 갱신](https://github.com/SeongwanChoi/JellyGameWeb/blob/4e9955e7d3a4c9cdce47b28b64d62c4a8b7385d2/src/engine/Game.ts#L223-L267) | 온라인에서는 `game.advance()`로 흡수·AI·성장을 중복 판정하지 않도록 분리합니다. 서버 상태로 캐릭터·젤리·미니맵을 갱신합니다. |
+| Web + Windows | 두 사용자가 같은 방에서 준비하고 모두 클래식에 투표합니다. 같은 모드와 시작 시각을 받고 상대의 이동·점프, 클리어 순위와 대기실 복귀를 확인합니다. |
+| Web + Windows + Android | 세 기기가 대기실에서 합류합니다. 모드별로 전원이 같은 모드에 투표해 포식·보호막, 발판·탈락, 색칠·소유 개수와 우승자를 대조합니다. |
+| 입장 거부·연결 단절 | 시작된 방에 새 연결을 시도하면 거절 사유가 표시됩니다. 대기실 재입장 시 새 ID가 적용되고 이전 참가자의 표시가 남지 않습니다. |
 
-원격 플레이어는 연속된 두 스냅샷 사이를 보간합니다. 내 캐릭터의 이동 예측은 기본 동기화를 확인한 뒤 도입합니다. 서버 위치를 기준으로 아직 처리되지 않은 입력만 다시 적용합니다. 애니메이션·Cloth·오디오·그래픽 품질은 기기별로 처리합니다.
+**공동 확인이 필요한 항목**은 다음과 같습니다.
 
-설정 화면 진입, Android 백그라운드 전환, 웹 탭 비활성화 시 이동 입력을 해제합니다. 서버는 입력이 끊긴 플레이어를 일정 시간 뒤 정지시키고 방 갱신은 계속합니다. 복귀 시 연결과 방 상태를 확인한 뒤 입력을 다시 받습니다.
+1. **일반 젤리 공유 범위**. [서버](https://github.com/whalsgurdlsep/JellyPang/blob/ef9223c2e42d439fc206db676ed15f2f5c55540d/WebsocketServer/WebsocketServer/Services/JellyMultiplayerService.cs#L1526-L1557)는 `jelly_eat`를 보낸 사람을 제외한 참가자에게 위치를 전달하고 [웹](https://github.com/whalsgurdlsep/JellyPang/blob/ef9223c2e42d439fc206db676ed15f2f5c55540d/WebsocketServer/WebsocketServer/wwwroot/jelly-mp-bridge.js#L2947-L2951)은 그 위치에 효과를 그립니다. 클래식·잡아먹기에서 같은 젤리의 동시 획득을 막거나 다른 화면의 젤리를 삭제할 근거가 없습니다. 공유가 필요하면 서버·웹·앱이 개체 ID와 획득 판정 규격부터 합의합니다.
+2. **클래식 목표**. 웹은 [방 목표를 표시](https://github.com/whalsgurdlsep/JellyPang/blob/ef9223c2e42d439fc206db676ed15f2f5c55540d/WebsocketServer/WebsocketServer/wwwroot/jelly-mp-bridge.js#L2084-L2087)하고 [로컬 목표로 성공을 판정](https://github.com/whalsgurdlsep/JellyPang/blob/ef9223c2e42d439fc206db676ed15f2f5c55540d/JellyGameWeb-main/src/engine/Rules.ts#L542-L551)합니다. 방 목표가 로컬 판정에 반영되는지는 미확인입니다. 같은 방의 첫 경기와 다음 경기에서 표시값, 실제 판정값, 클리어 결과를 비교합니다.
+3. **향후 서버 확장**. 현재 메시지에 맵·프로토콜 버전 협상, 입력 순번 확인, 서버 틱 번호, 공통 이벤트 ID가 없습니다. [재접속 토큰은 서버 백로그](https://github.com/whalsgurdlsep/JellyPang/blob/ef9223c2e42d439fc206db676ed15f2f5c55540d/WebsocketServer/WebsocketServer/PROJECT_CONTEXT.md#L179-L185)에 있습니다. 이 기능들은 현행 연동의 통과 조건에서 제외합니다.
 
-## 5. 개발 순서와 완료 기준
-
-| 단계 | 작업 및 통과 조건 |
-| --- | --- |
-| 1. 규격 합의 | 입장·이동·동시 흡수·재접속 샘플을 C++·TypeScript·C#에서 읽고 ID, 좌표, 회전, 점수의 해석이 같은지 확인합니다. |
-| 2. 독립 구현 | 서버는 한 월드에서 두 캐릭터를 움직이고, 각 클라이언트는 샘플로 두 캐릭터의 참가·이동·성장·퇴장을 재생합니다. 기존 싱글플레이의 첫 진입과 재시작도 확인합니다. |
-| 3. Web ↔ Windows | 같은 방에서 서로의 이동과 점프를 확인합니다. 같은 젤리에 접근했을 때 한 명만 득점하고 양쪽에서 같은 젤리가 사라져야 합니다. |
-| 4. Android 합류 | Windows와 웹이 플레이 중인 방에 Android 실기기가 참가합니다. 세 화면의 개체 ID·색·성장 단계·점수·순위를 동일한 서버 틱 기준으로 대조합니다. |
-| 5. 연결 복구 | 흡수 중 연결 종료, 탭 전환, 앱 백그라운드 전환, 재접속 토큰 만료, 맵 버전 불일치를 시험합니다. 중복 득점·잔류 개체·지속 이동이 없어야 합니다. |
-| 6. 외부망 검증 | 별도 호스트의 WSS 서버에 외부망에서 접속합니다. 지연·패킷 손실이 있을 때 입력 반응, 위치 보정, 송신 대기량과 재접속 결과를 기록합니다. |
-
-### 초기 계측 조건
-
-서버 물리는 기존 약 0.02초 간격에 맞춰 50Hz로 시작합니다. 입력 30Hz, 상태 전송 20Hz, 순위 전송 1Hz는 **측정 전 후보값**입니다. 렌더링은 30 FPS와 60 FPS에서 각각 비교합니다. 전송 주기와 화면 갱신 주기를 분리하고 짧은 점프 입력은 전송 시점까지 보관합니다.
-
-시험마다 서버·클라이언트 빌드, 기기와 브라우저, 맵·규격 버전, 방 ID, 인원, 서버 틱과 이벤트 ID를 남깁니다. 방별 물리 처리 시간의 P95·P99와 20ms 초과 횟수, 왕복 지연, 초당 송수신량, 위치 보정 거리, 클라이언트 프레임 시간을 기록합니다. 혼잡 시에는 전송 대기 중인 오래된 상태를 최신 상태로 교체하고 입장·흡수 확정 같은 이벤트는 보존합니다.
-
-**첫 통합 완료 조건**은 세 플랫폼이 같은 방에서 이동·점프·흡수·성장을 공유하고, 재접속 뒤에도 서버의 개체 목록과 점수·순위가 일치하며, 온라인 모드 종료 후 기존 싱글플레이가 정상 동작하는 것입니다.
+시험 기록에는 서버·브릿지·앱 커밋, 사용한 맵 파일 버전, 기기, 방, `matchStartedAtMs`, `serverTimeMs`, 참가자 ID, 메시지 종류와 관측 결과를 남깁니다. 빌드 성공과 실제 화면·판정 일치 여부는 별도로 기록합니다.
