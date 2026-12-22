@@ -23,6 +23,7 @@ public:
     bool StartMatch();
     bool SubmitInput(const std::string& playerId, const PlayerInput& input);
     bool FixedUpdate();
+    bool IsPlaying() const {return phase == Phase::Playing;}
     // Use AdvanceTo for a host loop, or FixedUpdate for scripted ticks.
     Counter AdvanceTo(std::chrono::steady_clock::time_point now);
     WorldSnapshot GetSnapshot() const;
