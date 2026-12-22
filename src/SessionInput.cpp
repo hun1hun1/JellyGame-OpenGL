@@ -15,17 +15,20 @@ SessionInput::SessionInput(std::string matchId)
     }
 }
 
-void SessionInput::Sample(
-    glm::vec2 axes,
-    bool jumpHeld)
+void SessionInput::Sample(glm::vec2 axes, bool jumpHeld)
 {
     this->axes = axes;
 
     if (jumpHeld && !previousJumpHeld) {
-        pendingJump = true;
+        QueueJump();
     }
 
     previousJumpHeld = jumpHeld;
+}
+
+void SessionInput::QueueJump()
+{
+    pendingJump = true;
 }
 
 PlayerInput SessionInput::Build()

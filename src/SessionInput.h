@@ -13,6 +13,8 @@ public:
 
     void Sample(glm::vec2 axes, bool jumpHeld);
 
+    void QueueJump();
+
     PlayerInput Build();
 
 private:
