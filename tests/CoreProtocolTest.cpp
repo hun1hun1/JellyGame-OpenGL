@@ -26,10 +26,83 @@ void Reject(const Json& data, Parser parse)
     throw std::runtime_error("Invalid message accepted");
 }
 
+
+void VerifyReceiveHistory(const std::string& matchId)
+{
+    ReceiveHistory history(matchId);
+
+    WorldSnapshot playing;
+    playing.matchId = matchId;
+    playing.tick = 100;
+
+    // Accept the initial snapshot.
+    Require(
+        history.Accept(playing),
+        "Initial snapshot rejected");
+
+    // Reject a duplicate snapshot.
+    Require(
+        !history.Accept(playing),
+        "Duplicate snapshot accepted");
+
+    // Reject an older snapshot.
+    auto stale = playing;
+    stale.tick = 99;
+
+    Require(
+        !history.Accept(stale),
+        "Stale snapshot accepted");
+
+    // Reject a snapshot from another match.
+    auto wrong = playing;
+    wrong.matchId = "another-match";
+    wrong.tick = 101;
+
+    Require(
+        !history.Accept(wrong),
+        "Wrong match snapshot accepted");
+
+    // Accept a newer snapshot.
+    ++playing.tick;
+
+    Require(
+        history.Accept(playing),
+        "Newer snapshot rejected");
+
+    // Accept a result at the same tick.
+    auto ended = playing;
+
+    MatchResult result;
+    result.matchId = matchId;
+    result.tick = playing.tick;
+
+    ended.result = result;
+
+    Require(
+        history.Accept(ended),
+        "Same-tick result rejected");
+
+    // Reject a duplicate result.
+    Require(
+        !history.Accept(ended),
+        "Duplicate result accepted");
+
+    // Reject a playing snapshot after termination.
+    auto later = playing;
+    ++later.tick;
+
+    Require(
+        !history.Accept(later),
+        "Snapshot accepted after match ended");
+}
+
 void Verify(const StageAsset::ContentSource& fixtures)
 {
     const auto data = fixtures.ReadJson("protocol.json");
     const auto config = ReadConfig(data.at("config"));
+
+    VerifyReceiveHistory(config.matchId);
+    
     Reject(Json{{"targetColor", "Red"}}, ReadRoomGoal);
     Reject(Json{{"targetColor", "Black"}, {"targetScaleLevel", 4}}, ReadRoomGoal);
     Reject(Json{{"targetColor", "Blue"}, {"targetScaleLevel", 0}}, ReadRoomGoal);

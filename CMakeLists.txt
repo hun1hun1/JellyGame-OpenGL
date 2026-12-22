@@ -58,6 +58,11 @@ if(BUILD_TESTING)
     target_compile_features(StageOneRuntimeTest PRIVATE cxx_std_17)
     target_include_directories(StageOneRuntimeTest PRIVATE src)
     target_link_libraries(StageOneRuntimeTest PRIVATE JellyGameRuntime)
+    add_executable(SessionInputTest tests/SessionInputTest.cpp)
+
+    target_link_libraries(SessionInputTest PRIVATE JellyGameClient)
+
+    add_test(NAME SessionInput COMMAND SessionInputTest)
     if(JELLYGAME_BUILD_CLIENT)
         target_compile_definitions(StageOneRuntimeTest PRIVATE JELLYGAME_TEST_USER_FILES=1)
         target_link_libraries(StageOneRuntimeTest PRIVATE JellyGameClient)
@@ -109,6 +114,22 @@ if(BUILD_TESTING)
 
             add_executable(PlaybackCadenceTest tests/PlaybackCadenceTest.cpp)
             target_link_libraries(PlaybackCadenceTest PRIVATE JellyGameClient)
+            add_executable(
+                MultiplayerSessionTest
+                tests/MultiplayerSessionTest.cpp
+            )
+
+            target_link_libraries(
+                MultiplayerSessionTest
+                PRIVATE JellyGameClient
+            )
+
+            add_test(
+                NAME MultiplayerSession
+                COMMAND MultiplayerSessionTest
+                "${JELLYGAME_STAGE9_CONTENT}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/core"
+            )
             if(MINGW)
                 target_link_options(PlaybackCadenceTest PRIVATE -municode)
             endif()

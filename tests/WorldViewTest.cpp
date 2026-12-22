@@ -1,4 +1,6 @@
 #include "WorldView.h"
+#include "HostSession.h"
+#include "GuestSession.h"
 
 #include <algorithm>
 #include <iostream>
@@ -83,6 +85,114 @@ void Verify(const Json& scene, Json recording)
     }
     throw std::runtime_error("Duplicate tick accepted");
 }
+
+
+void VerifySessionView(
+    const StageAsset::ContentSource& content,
+    const StageAsset::ContentSource& fixtures)
+{
+    const auto scene = content.ReadJson("play.json");
+
+    const auto config = JellyCore::ReadConfig(
+        fixtures.ReadJson("protocol.json").at("config"));
+
+    JellyCore::HostSession host;
+    host.Initialize(content, config);
+
+    Require(
+        host.AddLocalPlayer("host", "Host") &&
+        host.AddPlayer("guest", "Guest") &&
+        host.StartMatch(),
+        "Session setup failed");
+
+    JellyCore::GuestSession guest(
+        config.matchId, "guest");
+
+    const auto snapshot = host.GetSnapshot();
+
+    Require(
+        guest.ReceiveSnapshot(snapshot),
+        "Guest snapshot rejected");
+
+    WorldView hostView;
+    WorldView guestView;
+
+    hostView.ReadSnapshot(
+        snapshot, "host", scene);
+
+    guestView.ReadSnapshot(
+        *guest.GetSnapshot(),
+        guest.GetLocalPlayerId(),
+        scene);
+
+    Require(
+        hostView.player.id == "host",
+        "Wrong host local player");
+
+    Require(
+        guestView.player.id == "guest",
+        "Wrong guest local player");
+
+    Require(
+        hostView.others.size() == 1 &&
+        hostView.others.front().id == "guest",
+        "Wrong host remote player");
+
+    Require(
+        guestView.others.size() == 1 &&
+        guestView.others.front().id == "host",
+        "Wrong guest remote player");
+
+    Require(
+        hostView.tick == guestView.tick,
+        "View tick mismatch");
+
+    const auto frame = host.Step();
+
+    Require(
+        guest.ReceiveSnapshot(frame.snapshot),
+        "Updated guest snapshot rejected");
+
+    hostView.ReadSnapshot(
+        frame.snapshot, "host", scene);
+
+    guestView.ReadSnapshot(
+        *guest.GetSnapshot(),
+        guest.GetLocalPlayerId(),
+        scene);
+
+    Require(
+        hostView.tick == frame.snapshot.tick &&
+        guestView.tick == frame.snapshot.tick,
+        "View did not advance");
+
+    const auto result = host.EndMatch();
+    const auto ended = host.GetSnapshot();
+
+    Require(
+        guest.ReceiveSnapshot(ended),
+        "Terminal guest snapshot rejected");
+
+    hostView.ReadSnapshot(
+        ended, "host", scene);
+
+    guestView.ReadSnapshot(
+        *guest.GetSnapshot(),
+        guest.GetLocalPlayerId(),
+        scene);
+
+    Require(
+        hostView.result.has_value() &&
+        guestView.result.has_value(),
+        "View result missing");
+
+    Require(
+        JellyCore::Encode(*hostView.result) ==
+        JellyCore::Encode(result) &&
+        JellyCore::Encode(*guestView.result) ==
+        JellyCore::Encode(result),
+        "View result mismatch");
+}
 }
 
 int main(int argc, char** argv)
@@ -92,6 +202,7 @@ int main(int argc, char** argv)
         const StageAsset::ContentSource content(std::filesystem::u8path(argv[1]));
         const StageAsset::ContentSource fixtures(std::filesystem::u8path(argv[2]));
         Verify(content.ReadJson("play.json"), fixtures.ReadJson("playback.json"));
+        VerifySessionView(content, fixtures);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

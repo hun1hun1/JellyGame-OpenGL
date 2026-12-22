@@ -109,11 +109,12 @@ public:
     explicit ReceiveHistory(std::string matchId) : matchId(std::move(matchId)) {}
     bool Accept(const WorldSnapshot& snapshot);
     bool Accept(const GameEvent& event);
-    bool receivedResult = false;
 
 private:
     std::string matchId;
     std::optional<Counter> latestTick;
     std::set<Counter> eventIds;
+    
+    bool receivedResult = false;
 };
 }
