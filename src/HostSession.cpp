@@ -63,7 +63,7 @@ bool HostSession::SubmitInput(
     return core.SubmitInput(playerId, input);
 }
 
-bool HostSession::SubmitLocalInput(
+bool HostSession::SampleLocalInput(
     glm::vec2 axes,
     bool jumpHeld)
 {
@@ -73,8 +73,20 @@ bool HostSession::SubmitLocalInput(
         return false;
     }
 
-    const auto input =
-        inputBuilder->Build(axes, jumpHeld);
+    inputBuilder->Sample(axes, jumpHeld);
+
+    return true;
+}
+
+bool HostSession::SubmitLocalInput()
+{
+    if (!inputBuilder ||
+        localPlayerId.empty() ||
+        !core.IsPlaying()) {
+        return false;
+    }
+
+    const auto input = inputBuilder->Build();
 
     return core.SubmitInput(localPlayerId, input);
 }

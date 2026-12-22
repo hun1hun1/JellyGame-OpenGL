@@ -407,12 +407,28 @@ MatchResult ReadResult(const Json& j)
     return result;
 }
 
-bool ReceiveHistory::Accept(const WorldSnapshot& snapshot)
+bool ReceiveHistory::Accept(
+    const WorldSnapshot& snapshot)
 {
-    if (snapshot.matchId != matchId || (latestTick && snapshot.tick <= *latestTick)) {
+    if (snapshot.matchId != matchId ||
+        receivedResult) {
         return false;
     }
+
+    if (latestTick) {
+        if (snapshot.tick < *latestTick) {
+            return false;
+        }
+
+        if (snapshot.tick == *latestTick &&
+            !snapshot.result.has_value()) {
+            return false;
+        }
+    }
+
     latestTick = snapshot.tick;
+    receivedResult = snapshot.result.has_value();
+
     return true;
 }
 

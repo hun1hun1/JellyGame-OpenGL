@@ -40,9 +40,11 @@ public:
         const std::string& playerId,
         const PlayerInput& input);
 
-    bool SubmitLocalInput(
+    bool SampleLocalInput(
         glm::vec2 axes,
         bool jumpHeld);
+
+    bool SubmitLocalInput();
 
     HostFrame Advance(
         std::chrono::steady_clock::time_point now);
