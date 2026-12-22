@@ -22,6 +22,7 @@ public:
     bool RemovePlayer(const std::string& id);
     bool StartMatch();
     bool SubmitInput(const std::string& playerId, const PlayerInput& input);
+    void ExpireMovement(const std::string& playerId);
     bool FixedUpdate();
     bool IsPlaying() const {return phase == Phase::Playing;}
     // Use AdvanceTo for a host loop, or FixedUpdate for scripted ticks.

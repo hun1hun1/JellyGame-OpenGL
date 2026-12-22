@@ -11,6 +11,7 @@ public:
     ~Presentation();
     Command Update(const ScreenInput& input, double seconds, bool blockGameActions);
     void SetSuspended(bool suspended);
+    void SyncOnline(OnlinePanel& panel, const StageAsset::Json& font);
     void ShowResult(int stars);
     void HandleEvent(std::string_view event, std::size_t value);
     void SetFootsteps(bool moving, bool milk);

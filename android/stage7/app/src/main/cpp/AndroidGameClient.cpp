@@ -1,6 +1,7 @@
 #include "AndroidProfiler.h"
 #include "TouchGameUi.h"
-#include "GameClientSession.h"
+#include "ClientSessionController.h"
+#include "OnlineGame.h"
 #include "WorldView.h"
 #include "AndroidPerformancePolicy.h"
 #include "AndroidContentSource.h"
@@ -226,28 +227,28 @@ int main(int, char**)
         profiler.Stage("audio_and_ui", ProfileNow() - audioAndUiStart);
         // The first test round uses the same seed as the Windows reference capture.
         const std::uint32_t seed = muted ? 47u : static_cast<std::uint32_t>(SDL_GetTicksNS()) + 1u;
-        std::optional<StageTwo::Game> game;
-        std::optional<StageFive::GameClientSession> session;
-        StageFive::WorldView localView;
+        StageFive::ClientSessionController sessions(play);
+        StageFive::OnlineGame online(sessions, content);
         std::optional<StageFive::SnapshotPlayback> playback;
         const auto recording = userDirectory / "core-playback.json";
         if (std::filesystem::exists(recording)) {
             playback.emplace(StageAsset::ReadJson(recording), play);
+        } else {
+            ui.SyncOnline(online.panel, play.at("font"));
         }
         const auto prepareSimulation = [&] {
-            if (game || playback) {
+            if (sessions.GetOffline() || playback) {
                 return;
             }
             const auto start = ProfileNow();
             ProfileCapture capture;
             {
                 const ProfileScope profile(ProfilePhase::WorldCreate);
-                game.emplace(content, play, seed, [&](std::string_view event, std::size_t value) {
+                sessions.StartOffline(content, seed, [&](std::string_view event, std::size_t value) {
                     reportEvent(event, value);
                     ui.HandleEvent(event, value);
                 });
             }
-            session.emplace(*game, seed);
             profiler.Stage("initial_world", ProfileNow() - start);
             profiler.StageDetails("first_game_world", capture.measurements);
         };
@@ -306,7 +307,7 @@ int main(int, char**)
                     SDL_SendAndroidMessage(graphicsOptionsMessage, showGraphicsOptions)) {
                 graphicsOptionsVisible = showGraphicsOptions;
             }
-            if (screen < StageFive::Screen::GameLoading) {
+            if (screen < StageFive::Screen::GameLoading || screen == StageFive::Screen::Online) {
                 layout.ui = layout.CenteredPanelViewport();
             } else if (screen == StageFive::Screen::Settings || screen == StageFive::Screen::GameAudio ||
                     screen == StageFive::Screen::Result) {
@@ -325,7 +326,7 @@ int main(int, char**)
                 } else if (hasPlayedRound) {
                     const double restartStart = ProfileNow();
                     ProfileCapture capture;
-                    session->Restart();
+                    sessions.GetOffline()->client.Restart();
                     profiler.Stage("world_rebuild", ProfileNow() - restartStart);
                     profiler.StageDetails("retry_world", capture.measurements);
                 }
@@ -339,7 +340,8 @@ int main(int, char**)
         };
         const auto updateUi = [&](const ScreenInput& input, double seconds) {
             const auto before = ui.GetScreen();
-            const bool failing = game && game->GetSession().GetState().outcome == StageTwo::Outcome::Failing;
+            const auto* offline = sessions.GetOffline();
+            const bool failing = offline && offline->game.GetSession().GetState().outcome == StageTwo::Outcome::Failing;
             auto uiInput = input;
             if (before == StageFive::Screen::Game) {
                 uiInput.point -= layout.HudOffset(StageTen::HudAnchor::TopRight);
@@ -469,6 +471,7 @@ int main(int, char**)
                 }
             }
 
+            auto* game = sessions.GetOffline() ? &sessions.GetOffline()->game : nullptr;
             const auto eventGeneration = lifecycle.generation.load();
             const bool active = lifecycle.active.load();
             const bool nowSuspended = !active || !focused;
@@ -477,6 +480,10 @@ int main(int, char**)
                 renderer.ReleasePresentationSurface();
             }
             if (inputGeneration != eventGeneration || suspended != nowSuspended) {
+                if (online.panel.active && (!active || inputGeneration != eventGeneration)) {
+                    online.Background();
+                    ui.SyncOnline(online.panel, play.at("font"));
+                }
                 profiler.ResetFrame();
                 inputGeneration = eventGeneration;
                 clearInput();
@@ -492,6 +499,11 @@ int main(int, char**)
                 break;
             }
             if (suspended) {
+                // A system overlay can take window focus without backgrounding the app.
+                if (active && online.panel.active) {
+                    online.UpdateUnfocused(std::chrono::steady_clock::now(), worldGraphicsPrepared);
+                    ui.SyncOnline(online.panel, play.at("font"));
+                }
                 frameLimiter.Reset();
                 performance.ResetMeasurements();
                 platformBack.store(false);
@@ -633,6 +645,25 @@ int main(int, char**)
                 input.jump = true;
                 SDL_Log("STAGE10 touch jump moving=%d axes=%.3f,%.3f", stick, input.axes.x, input.axes.y);
             }
+            if (!playback && (online.panel.active || !online.panel.action.empty())) {
+                const auto before = ui.GetScreen();
+                hasPlayedRound = false;
+                online.Update(std::chrono::steady_clock::now(), accept ? input : StageTwo::Input{},
+                    worldGraphicsPrepared, [&](std::string_view event, std::size_t value) {
+                        reportEvent(event, value);
+                        ui.HandleEvent(event, value);
+                    });
+                ui.SyncOnline(online.panel, play.at("font"));
+                if (before != ui.GetScreen()) {
+                    clearInput();
+                    applyLayout();
+                    needsFrameLog = true;
+                }
+            }
+            // Both loading and a role change can replace the simulation during this frame.
+            auto* offline = sessions.GetOffline();
+            game = offline ? &offline->game : nullptr;
+            auto* session = offline ? &offline->client : nullptr;
             const bool profileFrame = game && profiler.Collecting() && ui.PlaysGame() && !capture;
             const ProfileCapture frameCapture(profileFrame);
             const CpuWorkFrame cpuWorkFrame(game && ui.PlaysGame() && accept && !capture);
@@ -645,11 +676,11 @@ int main(int, char**)
             const double gameMs = profileFrame ? (ProfileNow() - gameStart) * 1000 : 0;
 
             if (session) {
-                localView.ReadLocal(*game, session->CameraPosition());
+                sessions.RefreshOfflineView();
             } else if (playback && showWorld && ui.PlaysGame()) {
                 playback->Advance(seconds);
             }
-            const auto& world = playback ? playback->View() : localView;
+            const auto& world = playback ? playback->View() : sessions.GetWorldView();
             const auto& status = world.player.status;
             const auto result = session ? session->ReadFrame(ui.GetScreen()) : StageFive::GameClientFrame{};
             if (result.resultStars) {
@@ -658,7 +689,11 @@ int main(int, char**)
                 applyLayout();
                 needsFrameLog = true;
             }
-            audio.SetFootsteps(result.footsteps, result.steppingMilk);
+            if (online.panel.playing) {
+                audio.SetFootsteps(world.player.motion == StageTwo::MoveMode::Move, world.player.steppingMilk);
+            } else {
+                audio.SetFootsteps(result.footsteps, result.steppingMilk);
+            }
             const auto player = world.player.position;
             const bool goalReached = showWorld && world.player.goalReached;
             const double renderStart = profileFrame ? ProfileNow() : 0;
@@ -682,11 +717,22 @@ int main(int, char**)
             } else {
                 performance.ResetMeasurements();
             }
-            if (presented && ui.GetScreen() == StageFive::Screen::GameLoading && !worldGraphicsPrepared) {
-                prepareSimulation();
+            if (presented && (ui.GetScreen() == StageFive::Screen::GameLoading || online.panel.loading) &&
+                !worldGraphicsPrepared) {
+                if (!online.panel.loading) {
+                    prepareSimulation();
+                }
                 const double prepareStart = ProfileNow();
                 ProfileCapture capture;
-                renderer.PrepareWorld();
+                try {
+                    renderer.PrepareWorld();
+                } catch (const std::exception&) {
+                    if (!online.panel.loading) {
+                        throw;
+                    }
+                    online.LoadFailed();
+                    continue;
+                }
                 worldGraphicsPrepared = true;
                 profiler.Stage("world_graphics", ProfileNow() - prepareStart);
                 profiler.StageDetails("world_graphics", capture.measurements);
@@ -712,7 +758,8 @@ int main(int, char**)
                 needsFrameLog = false;
             }
         }
-        SDL_Log("STAGE10 session released seed=%u", session ? session->Seed() : seed);
+        const auto* offline = sessions.GetOffline();
+        SDL_Log("STAGE10 session released seed=%u", offline ? offline->client.Seed() : seed);
     } catch (const std::exception& error) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "STAGE10 failed: %s", error.what());
         exitCode = 1;

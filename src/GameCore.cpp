@@ -190,6 +190,15 @@ bool GameCore::SubmitInput(const std::string& playerId, const PlayerInput& input
     return true;
 }
 
+void GameCore::ExpireMovement(const std::string& playerId)
+{
+    const auto found = players.find(playerId);
+    if (found != players.end()) {
+        // Keep the sequence and jump high-water marks across a route change.
+        found->second.pending.axes = {};
+    }
+}
+
 bool GameCore::FixedUpdate()
 {
     if (phase != Phase::Playing) {

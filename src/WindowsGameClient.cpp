@@ -5,7 +5,10 @@
 #include "GlfwPlayPlatform.h"
 #include "OpenGlResources.h"
 #include "PlayerVisualMotion.h"
-#include "GameClientSession.h"
+#include "ClientSessionController.h"
+#ifdef JELLYGAME_MULTIPLAYER
+#include "OnlineGame.h"
+#endif
 #include "GameScenarioChecks.h"
 #include "OpenGlWorldRenderer.h"
 #include "OpenGlUiRenderer.h"
@@ -359,10 +362,25 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
     const auto gravity = UnitySpace::ConvertVector(Vec3(scene.at("gravity")));
 
     const auto seed = capture.empty() ? static_cast<std::uint32_t>(std::chrono::steady_clock::now().time_since_epoch().count()) : 47u;
-    std::optional<Game> simulation;
-    std::optional<StageFive::GameClientSession> controller;
+    StageFive::ClientSessionController sessions(scene);
+    bool onlineActive = false, background = false;
+#ifdef JELLYGAME_MULTIPLAYER
+    std::optional<StageFive::OnlineGame> online;
+    if (presentation && capture.empty() && snapshots.empty() && !hostReplay) {
+        online.emplace(sessions, StageAsset::ContentSource(root));
+        presentation->SyncOnline(online->panel, scene.at("font"));
+    }
+#endif
+    const auto onEvent = [&](std::string_view event, std::size_t value) {
+        if (report) {
+            report(event, value);
+        }
+        if (presentation) {
+            presentation->HandleEvent(event, value);
+        }
+    };
     std::optional<StageFive::SnapshotPlayback> playback;
-    StageFive::WorldView localView;
+    StageFive::WorldView replayView;
     std::optional<StageFive::TileVisual> tileVisual;
     std::optional<JellyCore::HostReplay> host;
     if (hostReplay) {
@@ -370,16 +388,9 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
     } else if (!snapshots.empty()) {
         playback.emplace(StageAsset::ReadJson(snapshots), scene);
     } else {
-        simulation.emplace(root, scene, seed, [&](std::string_view event, std::size_t value) {
-            if (report) {
-                report(event, value);
-            }
-            if (presentation) {
-                presentation->HandleEvent(event, value);
-            }
-        });
-        auto& game = *simulation;
-        auto& session = controller.emplace(game, seed);
+        auto& offline = sessions.StartOffline(StageAsset::ContentSource(root), seed, onEvent);
+        auto& game = offline.game;
+        auto& session = offline.client;
         if (checkpoint) {
             game.PlaceAtScale();
         }
@@ -404,7 +415,12 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
     bool orthographic = defaultProjection && viewName != L"perspective", previewLens = viewName == L"lens";
     while (!platform.ShouldClose()) {
         platform.PollEvents();
-        if (presentation && capture.empty() && !platform.IsFocused()) {
+        if (onlineActive && background != !platform.IsFocused()) {
+            background = !platform.IsFocused();
+            presentation->SetSuspended(background);
+            platform.DiscardInput();
+        }
+        if (!onlineActive && presentation && capture.empty() && !platform.IsFocused()) {
             // The shipped Unity player suspends frame updates and audio in the background.
             presentation->SetSuspended(true);
             while (!platform.ShouldClose() && !platform.IsFocused()) {
@@ -417,7 +433,7 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
             platform.ResetFrameTime();
             continue;
         }
-        const auto frameInput = platform.ReadInput();
+        const auto frameInput = background ? PlayFrameInput{} : platform.ReadInput();
         if (!presentation && frameInput.backHeld) {
             break;
         }
@@ -439,7 +455,7 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
             if (playing && host->Result()) {
                 std::cout << JellyCore::Encode(*host->Result()).dump() << std::endl;
             }
-            localView.ReadSnapshot(host->Snapshot(), "keyboard", scene);
+            replayView.ReadSnapshot(host->Snapshot(), "keyboard", scene);
         } else if (playback) {
             if (frameInput.restartPressed || (frameInput.enterPressed && playback->View().result)) {
                 playback->Restart();
@@ -449,12 +465,41 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
             } else if (capture.empty()) {
                 playback->Advance(seconds);
             }
-        } else {
-            auto& game = *simulation;
-            auto& session = *controller;
+        }
+        auto command = StageFive::Command::None;
+        if (!host && !playback && presentation && capture.empty()) {
+            const auto* offline = sessions.GetOffline();
+            const bool failing = offline && offline->game.GetSession().GetState().outcome == Outcome::Failing;
+            command = presentation->Update(frameInput.screen, seconds, failing);
+#ifdef JELLYGAME_MULTIPLAYER
+            if (online) {
+                const bool wasPlaying = online->panel.playing;
+                if (background) {
+                    online->UpdateUnfocused(std::chrono::steady_clock::now(), true);
+                } else {
+                    online->Update(std::chrono::steady_clock::now(), frameInput.game, true, onEvent);
+                }
+                presentation->SyncOnline(online->panel, scene.at("font"));
+                onlineActive = online->panel.active;
+                if (!wasPlaying && online->panel.playing) {
+                    passes->ResetCamera();
+                    playerVisual->Reset();
+                    sceneTime = 0;
+                }
+                if (onlineActive) {
+                    const auto& local = sessions.GetWorldView().player;
+                    presentation->SetFootsteps(online->panel.playing && local.motion == MoveMode::Move, local.steppingMilk);
+                } else if (!sessions.GetOffline()) {
+                    sessions.StartOffline(StageAsset::ContentSource(root), seed, onEvent);
+                }
+            }
+#endif
+        }
+        if (!host && !playback && !onlineActive) {
+            auto& offline = *sessions.GetOffline();
+            auto& game = offline.game;
+            auto& session = offline.client;
             const auto state = game.GetSession().GetState().outcome;
-            const auto command = presentation && capture.empty() ?
-                presentation->Update(frameInput.screen, seconds, state == Outcome::Failing) : StageFive::Command::None;
             if (command == StageFive::Command::Exit) {
                 break;
             }
@@ -491,9 +536,9 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
             } else if (capture.empty()) {
                 session.AdvanceWorld(seconds, frameInput.game);
             }
-            localView.ReadLocal(game, session.CameraPosition());
+            sessions.RefreshOfflineView();
         }
-        const auto& world = playback ? playback->View() : localView;
+        const auto& world = playback ? playback->View() : host ? replayView : sessions.GetWorldView();
         const auto& status = world.player.status;
         const float delta = world.paused || world.player.status.outcome != Outcome::Playing ? 0.0f :
             capture.empty() ? static_cast<float>(std::clamp(seconds, 0.0, 1.0 / 15)) : 1.0f / 60;
@@ -501,8 +546,12 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
         const auto framebufferSize = platform.FramebufferSize();
         const auto width = framebufferSize.x;
         const auto height = framebufferSize.y;
-        if (width <= 0 || height <= 0) {
-            platform.WaitEvents();
+        if (width <= 0 || height <= 0 || background) {
+            if (onlineActive) {
+                platform.WaitNetworkFrame();
+            } else {
+                platform.WaitEvents();
+            }
             continue;
         }
         if (presentation && !presentation->HasWorld()) {

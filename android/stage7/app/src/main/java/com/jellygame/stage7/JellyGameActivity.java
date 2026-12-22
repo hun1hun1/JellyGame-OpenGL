@@ -1,5 +1,6 @@
 package com.jellygame.stage7;
 
+import android.annotation.SuppressLint;
 import android.content.pm.ApplicationInfo;
 import android.graphics.Color;
 import android.graphics.Insets;
@@ -71,13 +72,6 @@ public final class JellyGameActivity extends SDLActivity {
         }
     }
 
-    private static final class InsetsApi30 {
-        static Rect systemBars(WindowInsets insets) {
-            Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
-            return new Rect(bars.left, bars.top, bars.right, bars.bottom);
-        }
-    }
-
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -100,9 +94,7 @@ public final class JellyGameActivity extends SDLActivity {
             addProfilerOverlay();
         }
         graphicsOptions = new GraphicsOptions(this, this::applyGraphicsSettings);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            removeThermalListener = ThermalApi29.register(this);
-        }
+        removeThermalListener = ThermalApi29.register(this);
         applyGraphicsSettings();
         mSurface.getHolder().addCallback(new SurfaceHolder.Callback() {
             @Override
@@ -220,7 +212,8 @@ public final class JellyGameActivity extends SDLActivity {
         }
         Rect bars;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            bars = InsetsApi30.systemBars(insets);
+            Insets systemBars = insets.getInsets(WindowInsets.Type.systemBars());
+            bars = new Rect(systemBars.left, systemBars.top, systemBars.right, systemBars.bottom);
         } else {
             int visibility = view.getSystemUiVisibility();
             boolean hideNavigation = (visibility & View.SYSTEM_UI_FLAG_HIDE_NAVIGATION) != 0;
@@ -242,6 +235,9 @@ public final class JellyGameActivity extends SDLActivity {
         }
     }
 
+    // SDLActivity uses this fallback on API 29–32. On API 33+ onCreate registers
+    // handleBack with the platform's OnBackInvokedDispatcher for back gestures.
+    @SuppressLint("GestureBackNavigation")
     @Override
     public void onBackPressed() {
         handleBack();

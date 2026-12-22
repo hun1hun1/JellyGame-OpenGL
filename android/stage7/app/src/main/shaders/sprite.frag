@@ -18,6 +18,13 @@ void main()
     float alpha = 1.0;
     float radius = length(uv - 0.5);
     int kind = int(params.x);
+    if (kind == 4) {
+        vec2 glyphUv = artworkRect.xy + uv * artworkRect.zw;
+        float distanceValue = texture(image, vec2(glyphUv.x, 1.0 - glyphUv.y)).a;
+        float edge = max(fwidth(distanceValue) * 0.5, 0.006);
+        color = vec4(tint.rgb, tint.a * smoothstep(0.5 - edge, 0.5 + edge, distanceValue));
+        return;
+    }
     if (kind == 1 || kind == 2) {
         float edge = max(fwidth(radius), 0.001);
         alpha = 1.0 - smoothstep(0.5 - edge, 0.5, radius);

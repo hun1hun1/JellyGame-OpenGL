@@ -54,7 +54,9 @@ public:
         if (!sprite.file.empty()) {
             material.texture = GetTexture(sprite.file);
         }
-        program.Apply(model, material, material.texture ? 1 : 0);
+        material.offset = glm::vec2(sprite.uvRect);
+        material.scale = {sprite.uvRect.z, sprite.uvRect.w};
+        program.Apply(model, material, sprite.primitive == StageTen::Primitive::Glyph ? 2 : material.texture ? 1 : 0);
         quad.Draw(0);
     }
 
@@ -93,6 +95,11 @@ bool Presentation::AcceptsGameInput() const
 Command Presentation::Update(const ScreenInput& input, double seconds, bool blockGameActions)
 {
     return state->ui.Update(input, seconds, blockGameActions);
+}
+
+void Presentation::SyncOnline(OnlinePanel& panel, const StageAsset::Json& font)
+{
+    state->ui.SyncOnline(panel, font);
 }
 
 void Presentation::ShowResult(int stars)

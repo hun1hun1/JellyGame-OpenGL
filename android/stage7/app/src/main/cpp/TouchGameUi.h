@@ -8,6 +8,7 @@ public:
         StageFive::Audio& audio, const UserFiles& userFiles, StageTwo::EventSink report = {});
     StageFive::Command Update(const ScreenInput& input, double seconds, bool blockGameActions);
     void ResetInput() { ui.ResetInput(); }
+    void SyncOnline(StageFive::OnlinePanel& panel, const StageAsset::Json& font) { ui.SyncOnline(panel, font); }
     void ShowResult(int stars) { ui.ShowResult(stars); }
     void HandleEvent(std::string_view event, std::size_t) { ui.HandleEvent(event); }
     StageFive::Screen GetScreen() const { return ui.GetScreen(); }

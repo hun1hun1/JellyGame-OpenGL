@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "JellyGame Core v1",
-  "oneOf": [{"$ref":"#/$defs/config"},{"$ref":"#/$defs/input"},{"$ref":"#/$defs/snapshot"},{"$ref":"#/$defs/event"},{"$ref":"#/$defs/result"},{"$ref":"#/$defs/recording"},{"$ref":"#/$defs/hostReplay"}],
+  "oneOf": [{"$ref":"#/$defs/config"},{"$ref":"#/$defs/input"},{"$ref":"#/$defs/snapshot"},{"$ref":"#/$defs/event"},{"$ref":"#/$defs/result"},{"$ref":"#/$defs/recording"},{"$ref":"#/$defs/hostReplay"},{"$ref":"#/$defs/headlessReplay"}],
   "$defs": {
     "id": {"type":"string","minLength":1},
     "counter": {"type":"integer","minimum":0,"maximum":9007199254740991},
@@ -197,6 +197,36 @@
         "phase": {"enum":["normal","blinking","gone"]},
         "untilMs": {"$ref":"#/$defs/counter"}
       }
+    },
+    "headlessReplay": {
+      "type": "object",
+      "required": ["config","participants","inputs","steps"],
+      "properties": {
+        "config": {"$ref":"#/$defs/config"},
+        "participants": {
+          "type": "array", "minItems": 1,
+          "items": {
+            "type": "object", "required": ["id","name"],
+            "properties": {"id":{"$ref":"#/$defs/id"},"name":{"type":"string"}}
+          }
+        },
+        "inputs": {
+          "type": "array",
+          "items": {"$ref":"#/$defs/input","properties":{"senderId":{"$ref":"#/$defs/id"}}}
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "object", "required": ["tick","inputIndices"],
+            "properties": {
+              "tick": {"$ref":"#/$defs/counter","minimum":1},
+              "inputIndices": {"type":"array","items":{"$ref":"#/$defs/counter"}}
+            }
+          }
+        }
+      },
+      "if": {"properties":{"participants":{"minItems":2}}},
+      "then": {"properties":{"inputs":{"items":{"required":["senderId"]}}}}
     },
     "hostReplay": {
       "type": "object",

@@ -1519,7 +1519,7 @@ private:
                 size *= uiScale;
             }
             const glm::vec4 rect{origin, size};
-            auto artworkRect = fullRect;
+            auto artworkRect = sprite.uvRect;
             if (sprite.backgroundFill == StageTen::BackgroundFill::Cover) {
                 artworkRect = coverRect;
             } else if (background) {

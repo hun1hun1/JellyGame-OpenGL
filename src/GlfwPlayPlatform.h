@@ -23,6 +23,7 @@ public:
 
     void PollEvents();
     void WaitEvents();
+    void WaitNetworkFrame();
     bool ShouldClose() const;
     bool IsFocused() const;
     glm::ivec2 FramebufferSize() const;

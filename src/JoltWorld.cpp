@@ -668,7 +668,20 @@ struct PhysicsWorld::Impl {
             puddingRenderers.emplace(item.at("rendererId"), pudding.size());
             pudding.push_back({MakeShape(item.at("collider"), {}, true), item.at("motion").at("seconds")});
         }
+        // Cook every selectable shape before declaring the map ready. Some meshes are
+        // otherwise first opened well into a match, after the asset upload has closed.
+        std::set<std::size_t> preparedTemplates;
         for (const auto& item : source.at("machines")) {
+            for (const auto& choice : item.at("choices")) {
+                const auto index = choice.at("index").get<std::size_t>();
+                if (preparedTemplates.insert(index).second) {
+                    const auto& jelly = templates->at(index);
+                    const auto origin = WorldVector(jelly.at("position"));
+                    for (const auto& collider : jelly.at("colliders")) {
+                        MakeShape(collider, origin, true);
+                    }
+                }
+            }
             for (const auto& id : item.at("rendererIds")) {
                 rotorRenderers.emplace(id, machines.size());
             }

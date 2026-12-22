@@ -45,6 +45,7 @@ public:
         bool jumpHeld);
 
     bool SubmitLocalInput();
+    void ExpireMovement(const std::string& playerId) { core.ExpireMovement(playerId); }
 
     HostFrame Advance(
         std::chrono::steady_clock::time_point now);

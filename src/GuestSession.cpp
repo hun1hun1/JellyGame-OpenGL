@@ -35,7 +35,9 @@ std::optional<PlayerInput> GuestSession::BuildInput()
 bool GuestSession::ReceiveSnapshot(
     const WorldSnapshot& snapshot)
 {
-    if (!history.Accept(snapshot)) {
+    if (std::none_of(snapshot.players.begin(), snapshot.players.end(),
+            [this](const auto& player) { return player.id == localPlayerId; }) ||
+        !history.Accept(snapshot)) {
         return false;
     }
 
@@ -57,7 +59,8 @@ bool GuestSession::CanSubmitInput() const
         players.begin(),
         players.end(),
         [this](const PlayerState& player) {
-            return player.id == localPlayerId;
+            return player.id == localPlayerId && player.alive && !player.clearRank &&
+                player.status.outcome == StageTwo::Outcome::Playing;
         });
 }
 

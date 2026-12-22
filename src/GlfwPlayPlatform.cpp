@@ -68,6 +68,7 @@ std::filesystem::path WindowsUserDirectory()
 
 void GlfwPlayPlatform::PollEvents() { glfwPollEvents(); }
 void GlfwPlayPlatform::WaitEvents() { glfwWaitEvents(); }
+void GlfwPlayPlatform::WaitNetworkFrame() { glfwWaitEventsTimeout(0.01); }
 bool GlfwPlayPlatform::ShouldClose() const { return glfwWindowShouldClose(state->window.get()) != 0; }
 bool GlfwPlayPlatform::IsFocused() const { return glfwGetWindowAttrib(state->window.get(), GLFW_FOCUSED) != 0; }
 void GlfwPlayPlatform::Present() { glfwSwapBuffers(state->window.get()); }

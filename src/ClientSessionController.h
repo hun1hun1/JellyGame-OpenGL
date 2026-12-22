@@ -5,7 +5,10 @@
 #include "GuestSession.h"
 #include "WorldView.h"
 
+#include <chrono>
 #include <memory>
+#include <optional>
+#include <vector>
 
 namespace StageFive {
 
@@ -15,48 +18,60 @@ enum class SessionRole {
     Guest
 };
 
+// GameClientSession borrows its game. The pair stays at one address until the role changes.
+struct OfflineSession {
+    OfflineSession(const StageAsset::ContentSource& content, const StageAsset::Json& scene,
+        std::uint32_t seed, StageTwo::EventSink report);
+    OfflineSession(const OfflineSession&) = delete;
+    OfflineSession& operator=(const OfflineSession&) = delete;
+
+    StageTwo::Game game;
+    GameClientSession client;
+};
+
 class ClientSessionController {
 public:
+    // The platform owns the exported scene for the lifetime of the controller.
+    explicit ClientSessionController(const StageAsset::Json& scene) : scene(scene) {}
+    ClientSessionController(StageAsset::Json&&) = delete;
     SessionRole GetRole() const;
+    OfflineSession& StartOffline(const StageAsset::ContentSource& content, std::uint32_t seed,
+        StageTwo::EventSink report = {});
+    OfflineSession* GetOffline() { return offline.get(); }
+    void RefreshOfflineView();
 
-    void StartOffline();
-
-    void StartHost(
-        const StageAsset::ContentSource& content,
-        const JellyCore::MatchConfig& config,
-        const std::string& playerId,
-        const std::string& playerName);
-
-    void StartGuest(
-        const std::string& matchId,
-        const std::string& playerId);
-
+    void StartHost(const StageAsset::ContentSource& content, const JellyCore::MatchConfig& config,
+        const std::string& playerId, const std::string& playerName);
+    bool AddPlayer(const std::string& playerId, const std::string& name);
+    bool RemovePlayer(const std::string& playerId);
+    bool StartMatch();
+    bool EndMatch();
+    void StartGuest(const std::string& matchId, const std::string& playerId);
     void StopSession();
 
-    void SampleInput(
-        glm::vec2 axes,
-        bool jumpHeld);
-
-    bool ReceiveInput(
-        const std::string& playerId,
-        const JellyCore::PlayerInput& input);
-
-    bool ReceiveSnapshot(
-        const JellyCore::WorldSnapshot& snapshot);
-
-    bool ReceiveEvent(
-        const JellyCore::GameEvent& event);
-
-    const WorldView& GetWorldView() const;
+    void SampleInput(glm::vec2 axes, bool jumpHeld);
+    // GLFW and TakeJump deliver already consumed edges, including consecutive taps.
+    void SampleFrame(glm::vec2 axes, bool jumpPressed);
+    std::optional<JellyCore::PlayerInput> BuildInput();
+    bool ReceiveInput(const std::string& playerId, const JellyCore::PlayerInput& input);
+    void ExpireMovement(const std::string& playerId);
+    void Advance(std::chrono::steady_clock::time_point now);
+    bool ReceiveSnapshot(const JellyCore::WorldSnapshot& snapshot);
+    bool ReceiveEvent(const JellyCore::GameEvent& event);
+    std::vector<JellyCore::GameEvent> ConsumeEvents();
+    const JellyCore::WorldSnapshot* Snapshot() const;
+    const WorldView& GetWorldView() const { return worldView; }
 
 private:
-    SessionRole role = SessionRole::Offline;
+    void RefreshHostView(JellyCore::WorldSnapshot snapshot);
 
+    const StageAsset::Json& scene;
+    std::unique_ptr<OfflineSession> offline;
     std::unique_ptr<JellyCore::HostSession> hostSession;
     std::unique_ptr<JellyCore::GuestSession> guestSession;
-
+    std::optional<JellyCore::WorldSnapshot> hostSnapshot;
+    std::vector<JellyCore::GameEvent> events;
     WorldView worldView;
-
     std::string localPlayerId;
 };
 

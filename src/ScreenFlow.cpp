@@ -22,7 +22,9 @@ Command Flow::Update(double seconds, bool any, bool back, bool menu, std::string
         }
         break;
     case Screen::Menu:
-        if (button == "StartBtn") {
+        if (button == "online") {
+            Set(Screen::Online);
+        } else if (button == "StartBtn") {
             page = 0;
             Set(Screen::Prologue);
         } else if (button == "HelpBtn") {
@@ -32,6 +34,8 @@ Command Flow::Update(double seconds, bool any, bool back, bool menu, std::string
         } else if (button == "ExitBtn" || back) {
             Set(Screen::TitleExit);
         }
+        break;
+    case Screen::Online:
         break;
     case Screen::TitleHelp:
     case Screen::TitleAudio:

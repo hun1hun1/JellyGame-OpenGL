@@ -6,7 +6,7 @@
 #include <string>
 
 namespace StageTen {
-enum class Primitive { Rectangle, Circle, Ring, Arrow };
+enum class Primitive { Rectangle, Circle, Ring, Arrow, Glyph };
 enum class BackgroundFill { None, Cover, Extend };
 enum class HudAnchor { None, TopLeft, Top, TopRight, BottomLeft, BottomRight };
 
@@ -17,6 +17,7 @@ struct Sprite {
     Primitive primitive = Primitive::Rectangle;
     BackgroundFill backgroundFill = BackgroundFill::None;
     HudAnchor hudAnchor = HudAnchor::None;
+    glm::vec4 uvRect{0, 0, 1, 1};
 };
 
 inline constexpr glm::vec2 moveRadius{0.069f, 0.1226667f}, jumpRadius{0.060f, 0.1066667f};

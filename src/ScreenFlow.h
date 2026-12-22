@@ -6,7 +6,7 @@
 namespace StageFive {
 enum class Screen {
     Title, FirstLoading, Menu, TitleHelp, TitleAudio, TitleExit, Prologue, GameLoading,
-    Game, Settings, GameAudio, Help, Result, GameMenu
+    Game, Settings, GameAudio, Help, Result, GameMenu, Online
 };
 enum class Command { None, Restart, Exit, Title };
 

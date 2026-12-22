@@ -2,6 +2,7 @@
 
 #include "PlatformFrame.h"
 #include "ScreenFlow.h"
+#include "OnlinePanel.h"
 #include "ContentSource.h"
 #include "UiDrawData.h"
 #include "MatchRules.h"
@@ -17,6 +18,7 @@ public:
     ~Ui();
     Command Update(const ScreenInput& input, double seconds, bool blockGameActions);
     void ResetInput();
+    void SyncOnline(OnlinePanel& panel, const StageAsset::Json& font);
     void ShowResult(int stars);
     void HandleEvent(std::string_view event);
     Screen GetScreen() const;

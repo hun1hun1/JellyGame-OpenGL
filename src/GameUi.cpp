@@ -18,8 +18,8 @@ using namespace StageAsset;
 
 constexpr std::array<std::string_view, 4> cardNames{"StartBtn", "HelpBtn", "OptionBtn", "ExitBtn"};
 constexpr std::array<std::string_view, 3> effectNames{"effect-absorb", "effect-growth", "effect-milk"};
-constexpr std::array<std::string_view, 14> screenNames{"title", "first-loading", "menu", "title-help",
-    "title-audio", "title-exit", "prologue", "game-loading", "game", "settings", "audio", "help", "result", "game-menu"};
+constexpr std::array<std::string_view, 15> screenNames{"title", "first-loading", "menu", "title-help",
+    "title-audio", "title-exit", "prologue", "game-loading", "game", "settings", "audio", "help", "result", "game-menu", "online"};
 
 struct Rect {
     glm::vec2 origin, size;
@@ -36,6 +36,21 @@ struct Rect {
 Rect ReadRect(const Json& source)
 {
     return {{source.at("x"), source.at("y")}, {source.at("width"), source.at("height")}};
+}
+
+constexpr Rect onlineButton{{0.765f, 0.45f}, {0.19f, 0.10f}};
+constexpr Rect leaveButton{{0.86f, 0.89f}, {0.12f, 0.08f}};
+
+Rect PanelButton(std::size_t index, std::size_t count)
+{
+    if (index + 1 == count) {
+        return {{0.06f, 0.835f}, {0.13f, 0.08f}};
+    }
+    const bool keypad = count > 7;
+    const int columns = keypad ? 4 : 2;
+    const float width = 0.72f / columns;
+    return {{0.146f + (index % columns) * width, 0.53f - (index / columns) * 0.125f},
+        {width - 0.012f, 0.10f}};
 }
 
 float OutCubic(float time)
@@ -164,8 +179,22 @@ public:
 
     std::string_view Hit(glm::vec2 point) const
     {
+        if (online && flow.screen == Screen::Online) {
+            for (std::size_t i = 0; i < online->buttons.size(); ++i) {
+                if (PanelButton(i, online->buttons.size()).Contains(point)) {
+                    return online->buttons[i].action;
+                }
+            }
+            return {};
+        }
+        if (online && online->active && flow.screen == Screen::Game) {
+            return leaveButton.Contains(point) ? "back" : "";
+        }
         std::string layer(screenNames.at(static_cast<std::size_t>(flow.screen)));
         if (flow.screen == Screen::Menu) {
+            if (online && onlineButton.Contains(point)) {
+                return "online";
+            }
             for (const auto name : cardNames) {
                 if (Get(name).rect.Contains(point)) {
                     return name;
@@ -297,6 +326,59 @@ public:
         }
     }
 
+    void Label(std::vector<StageTen::Sprite>& sprites, std::string text, Rect box, float height) const
+    {
+        // Use the same exported distance-field atlas as the Windows world HUD.
+        if (text.size() > 44) {
+            text.resize(44);
+        }
+        float width = 0;
+        for (auto& c : text) {
+            if (c >= 'a' && c <= 'z') {
+                c -= 'a' - 'A';
+            } else if (c == '_') {
+                c = ' ';
+            } else if (c != ' ' && !glyphs.count(c)) {
+                c = '?';
+            }
+            width += c == ' ' ? 7.0f : glyphs.at(c).advance;
+        }
+        const float scale = std::min(height / 16, box.size.x * 0.9f * 16 / 9 / std::max(width, 1.0f));
+        const glm::vec2 unit{scale * 9 / 16, scale};
+        auto position = box.Center() - glm::vec2(width * 0.5f, 7) * unit;
+        for (const char c : text) {
+            if (c == ' ') {
+                position.x += 7 * unit.x;
+                continue;
+            }
+            const auto& glyph = glyphs.at(c);
+            const auto origin = position + (glyph.bearing - glm::vec2(0, glyph.size.y)) * unit;
+            sprites.push_back({atlas, origin, glyph.size * unit, glm::vec4(1), StageTen::Primitive::Glyph,
+                StageTen::BackgroundFill::None, StageTen::HudAnchor::None, glyph.uv});
+            position.x += glyph.advance * unit.x;
+        }
+    }
+
+    void Button(std::vector<StageTen::Sprite>& sprites, const std::string& text, Rect box, bool selected) const
+    {
+        const auto tint = selected ? glm::vec4(0.06f, 0.43f, 0.39f, 1) : glm::vec4(0.18f, 0.22f, 0.4f, 1);
+        sprites.push_back({{}, box.origin, box.size, tint});
+        Label(sprites, text, box, 0.035f);
+    }
+
+    void DrawPanel(std::vector<StageTen::Sprite>& sprites) const
+    {
+        DrawLayer(sprites, "menu");
+        DrawQuad(sprites, {}, {{0, 0}, {1, 1}}, {0.025f, 0.03f, 0.08f, 0.94f});
+        Label(sprites, online->title, {{0.21f, 0.82f}, {0.58f, 0.11f}}, 0.055f);
+        Label(sprites, online->detail, {{0.14f, 0.68f}, {0.72f, 0.10f}}, 0.045f);
+        Label(sprites, online->notice, {{0.1f, 0.04f}, {0.8f, 0.08f}}, 0.032f);
+        for (std::size_t i = 0; i < online->buttons.size(); ++i) {
+            const auto& item = online->buttons[i];
+            Button(sprites, item.label, PanelButton(i, online->buttons.size()), item.selected || pressed == item.action);
+        }
+    }
+
     void DrawMenu(std::vector<StageTen::Sprite>& sprites) const
     {
         DrawLayer(sprites, "menu");
@@ -356,8 +438,18 @@ public:
             DrawLayer(sprites, "hud-check");
         }
         anchorNewSprites(HudAnchor::TopLeft);
-        DrawLayer(sprites, "hud-buttons");
+        if (online && online->active) {
+            Button(sprites, "LEAVE", leaveButton, false);
+        } else {
+            DrawLayer(sprites, "hud-buttons");
+        }
         anchorNewSprites(HudAnchor::TopRight);
+        if (online && online->active) {
+            const Rect statusBar{{0.275f, 0.82f}, {0.45f, 0.05f}};
+            DrawQuad(sprites, {}, statusBar, {0.015f, 0.025f, 0.06f, 0.84f});
+            Label(sprites, online->hud, statusBar, 0.024f);
+            anchorNewSprites(HudAnchor::Top);
+        }
     }
 
     Audio& audio;
@@ -365,6 +457,14 @@ public:
     UserFiles userFiles;
     bool showScore, touch;
     Flow flow;
+    OnlinePanel* online = nullptr;
+    struct Glyph {
+        glm::vec2 size, bearing;
+        glm::vec4 uv;
+        float advance;
+    };
+    std::map<char, Glyph> glyphs;
+    std::string atlas;
     float entryFade = 0;
     std::mt19937 soundRandom{std::random_device{}()};
     std::array<float, 2> volumes{0.5f, 0.5f};
@@ -395,7 +495,33 @@ Screen Ui::GetScreen() const
 
 bool Ui::HasWorld() const
 {
-    return GetScreen() >= Screen::Game;
+    return GetScreen() >= Screen::Game && GetScreen() != Screen::Online;
+}
+
+void Ui::SyncOnline(OnlinePanel& panel, const Json& font)
+{
+    auto& ui = *state;
+    if (!ui.online) {
+        ui.online = &panel;
+        ui.atlas = font.at("atlas").get<std::string>();
+        for (const auto& glyph : font.at("glyphs")) {
+            const auto uv = Vec2(glyph.at("uvMin"));
+            ui.glyphs.emplace(glyph.at("text").get<std::string>().at(0), State::Glyph{
+                Vec2(glyph.at("size")), Vec2(glyph.at("bearing")), {uv, Vec2(glyph.at("uvMax")) - uv},
+                glyph.at("advance").get<float>()});
+        }
+    }
+    const auto screen = panel.active ? (panel.playing ? Screen::Game : Screen::Online) :
+        GetScreen() == Screen::Online ? Screen::Menu : GetScreen();
+    if (screen != GetScreen()) {
+        ResetInput();
+        ui.flow.Set(screen);
+        ui.entryFade = 0;
+        for (auto& pool : ui.effects) {
+            std::fill(pool.begin(), pool.end(), -1.0f);
+        }
+        ui.Report(screenNames.at(static_cast<std::size_t>(screen)));
+    }
 }
 
 bool Ui::AcceptsGameInput() const
@@ -444,6 +570,17 @@ Command Ui::Update(const ScreenInput& input, double seconds, bool blockGameActio
     }
     ui.mouse = click;
     ui.entryFade = std::max(0.0f, ui.entryFade - static_cast<float>(seconds));
+    if (ui.online && (before == Screen::Online || (before == Screen::Game && ui.online->active))) {
+        if (input.backPressed || !button.empty()) {
+            ui.online->action = input.backPressed ? "back" : std::string(button);
+            ui.audio.Play("click");
+        }
+        ui.AdvanceEffects(static_cast<float>(std::min(seconds, 1.0 / 3)));
+        return Command::None;
+    }
+    if (before == Screen::Menu && button == "online") {
+        ui.online->action = "open";
+    }
     const auto command = before == Screen::Game && (blockGameActions || ui.entryFade > 0) ?
         Command::None : ui.flow.Update(seconds, input.anyPressed, input.backPressed, input.menuPressed, button);
     if (before != GetScreen()) {
@@ -544,11 +681,19 @@ std::vector<StageTen::Sprite> Ui::Draw(const StageTwo::Status& status, bool goal
         break;
     case Screen::GameLoading:
         break;
+    case Screen::Online:
+        if (ui.online) {
+            ui.DrawPanel(sprites);
+        }
+        break;
     case Screen::Menu:
     case Screen::TitleHelp:
     case Screen::TitleAudio:
     case Screen::TitleExit:
         ui.DrawMenu(sprites);
+        if (screen == Screen::Menu && ui.online) {
+            ui.Button(sprites, "ONLINE", onlineButton, true);
+        }
         if (screen != Screen::Menu) {
             const std::string name(screenNames.at(static_cast<std::size_t>(screen)));
             ui.DrawLayer(sprites, name);
