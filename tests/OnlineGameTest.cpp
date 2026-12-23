@@ -67,6 +67,11 @@ void CheckUi(const ContentSource& content, const Json& play)
         Check(bar != hud.end() && std::any_of(bar, hud.end(), [](const auto& sprite) {
             return sprite.primitive == StageTen::Primitive::Glyph && sprite.hudAnchor == StageTen::HudAnchor::Top;
         }), "Online HUD missing its background or text");
+        game.panel.showClassicGoal = false;
+        const auto survivalHud = ui.Draw(status, false, glm::mat4(1), {}, glm::vec2(1));
+        const auto isGoal = [](const auto& sprite) { return sprite.hudAnchor == StageTen::HudAnchor::TopLeft; };
+        Check(std::any_of(hud.begin(), hud.end(), isGoal) &&
+            std::none_of(survivalHud.begin(), survivalHud.end(), isGoal), "Classic goal visibility ignored");
         sync();
         click({0.38f, 0.2f});
         Check(game.panel.detail.empty(), "Address clear button failed");
@@ -346,6 +351,20 @@ void Round(const ContentSource& content, const Json& scene, Json config, const s
     Check(!host.Snapshot(), "Early simulation");
     now += 100ms;
     until([&] { return b.panel.playing && room.snapshots; }, "No direct state");
+    const auto firstReceipt = b.LastReceipt();
+    Check(!a.LastReceipt().count && firstReceipt.count > 0 && firstReceipt.route == Route::Direct &&
+        firstReceipt.received != TimePoint{}, "Missing direct snapshot timing or host counted incoming states");
+    for (const auto* panel : {&a.panel, &b.panel}) {
+        if (mode == "survival") {
+            Check(!panel->showClassicGoal && panel->hud.find("ALIVE ") != std::string::npos,
+                "Survival did not show the alive count");
+        } else if (mode == "color_paint") {
+            Check(!panel->showClassicGoal && panel->hud.find("PAINT ") == 0 &&
+                panel->hud.find("SCORE ") != std::string::npos, "Paint count or score missing");
+        } else {
+            Check(panel->showClassicGoal, "Unexpected classic HUD change");
+        }
+    }
     input.axes = {1, 0};
     input.jump = true;
     for (int i = 0; i < 12; ++i) {
@@ -406,6 +425,10 @@ void Round(const ContentSource& content, const Json& scene, Json config, const s
     Check(room.web->IsEnded() && Encode(*room.web->GetResult()) == Encode(*room.result) &&
         room.WebPlayer().lastSequence > webBefore && room.WebPlayer().lastJumpId == 1,
         "Guest recovery affected the relay-only web participant");
+    const auto lastReceipt = b.LastReceipt();
+    Check(lastReceipt.count > firstReceipt.count && lastReceipt.route == Route::Relay &&
+        lastReceipt.received >= firstReceipt.received && lastReceipt.queued >= 0ms,
+        "Accepted snapshot timing did not follow relay recovery");
     room.web.reset();
     const auto stats = a.Stats();
     Check(stats.directSent && stats.serverSent && stats.received && !stats.discarded, "Missing network measurements");
@@ -416,6 +439,7 @@ void Round(const ContentSource& content, const Json& scene, Json config, const s
     a.panel.action = b.panel.action = "room";
     step();
     Check(!host.Snapshot() && !guest.Snapshot(), "Match not released");
+    Check(!b.LastReceipt().count, "Snapshot timing leaked across matches");
     room.Both(assignment);
     for (int i = 0; i < 10; ++i) {
         step();

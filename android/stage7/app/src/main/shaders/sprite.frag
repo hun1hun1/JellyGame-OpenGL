@@ -34,6 +34,10 @@ void main()
         alpha = float((uv.y < 0.5 && x < 0.14) || (uv.y >= 0.5 && x <= (1.0 - uv.y) * 0.95));
     }
     vec2 artworkUv = (uv - artworkRect.xy) / artworkRect.zw;
+    if (params.z > 0.0) {
+        vec2 inset = vec2(params.z) / vec2(textureSize(image, 0));
+        artworkUv = clamp(artworkUv, inset, 1.0 - inset);
+    }
     vec4 source = texture(image, vec2(artworkUv.x, 1.0 - artworkUv.y)) * tint;
     color = vec4(params.y > 0 ? linearize(source.rgb) : source.rgb, source.a * alpha);
 }

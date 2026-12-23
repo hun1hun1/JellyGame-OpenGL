@@ -30,6 +30,15 @@ struct Instance {
         return static_cast<int>(error);
     }
 
+    std::string ReadPlayerId() const
+    {
+        auto id = Json::parse(input).at("playerId").get<std::string>();
+        if (id.empty()) {
+            throw std::invalid_argument("Expected a non-empty player ID");
+        }
+        return id;
+    }
+
     int Initialize()
     {
         if (core) {
@@ -180,6 +189,27 @@ EMSCRIPTEN_KEEPALIVE int JellySubmit(int handle)
         }
         const auto packet = Json::parse(instance.input);
         return instance.core->SubmitInput(packet.at("senderId"), ReadInput(packet)) ? 1 : 0;
+    });
+}
+
+EMSCRIPTEN_KEEPALIVE int JellyExpireMovement(int handle)
+{
+    return Call(handle, [](Instance& instance) {
+        if (!instance.core || !instance.core->IsPlaying()) {
+            return instance.Fail(Error::WrongState, "Expected a running match");
+        }
+        instance.core->ExpireMovement(instance.ReadPlayerId());
+        return 0;
+    });
+}
+
+EMSCRIPTEN_KEEPALIVE int JellyRemovePlayer(int handle)
+{
+    return Call(handle, [](Instance& instance) {
+        if (!instance.core || !instance.core->IsPlaying()) {
+            return instance.Fail(Error::WrongState, "Expected a running match");
+        }
+        return instance.core->RemovePlayer(instance.ReadPlayerId()) ? 1 : 0;
     });
 }
 

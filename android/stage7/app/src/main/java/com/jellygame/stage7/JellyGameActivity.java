@@ -243,11 +243,14 @@ public final class JellyGameActivity extends SDLActivity {
         handleBack();
     }
 
+    // Gestures use the callbacks above. Consume the entire Back key sequence here
+    // so SDL and Android cannot both deliver the same press to the game.
+    @SuppressLint("GestureBackNavigation")
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK && graphicsOptions != null && graphicsOptions.isOpen()) {
-            if (event.getAction() == KeyEvent.ACTION_UP) {
-                graphicsOptions.close();
+        if (!mBrokenLibraries && event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
+            if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) {
+                handleBack();
             }
             return true;
         }

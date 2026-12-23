@@ -2,12 +2,21 @@ import createJellyModule from './JellyGameWasm.mjs';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+const inputLifetimeMs = 300;
 
 export async function loadJellyCore(options = {}) {
     const module = await createJellyModule(options);
     if (module._JellyApiVersion() !== 1) throw new Error('Unsupported JellyGame WASM ABI');
+    const supportsHostControls = typeof module._JellyExpireMovement === 'function' &&
+        typeof module._JellyRemovePlayer === 'function';
     return {
+        supportsHostControls,
         create() { return new Game(module); },
+        createHost(nowMs = () => performance.now()) {
+            if (!supportsHostControls) throw new Error('WASM host controls unavailable');
+            if (typeof nowMs !== 'function') throw new TypeError('Expected a monotonic clock');
+            return new Game(module, nowMs);
+        },
         memory() {
             return { allocatedBytes: module._JellyAllocatedBytes(), linearBytes: module.HEAPU8.byteLength };
         }
@@ -17,9 +26,12 @@ export async function loadJellyCore(options = {}) {
 class Game {
     #module;
     #handle;
+    #nowMs;
+    #movementUntil = new Map();
 
-    constructor(module) {
+    constructor(module, nowMs) {
         this.#module = module;
+        this.#nowMs = nowMs;
         this.#handle = module._JellyCreate();
         this.#check(this.#handle);
     }
@@ -70,13 +82,45 @@ class Game {
         this.#check(this.#module._JellyStart(this.#handle));
     }
 
-    submit(senderId, input) {
+    submit(senderId, input, receivedAtMs) {
+        // Live hosts measure time since receipt. Replays advance solely by scripted ticks.
+        let deadline;
+        if (this.#nowMs) {
+            const now = this.#nowMs();
+            const received = receivedAtMs === undefined ? now : receivedAtMs;
+            if (!Number.isFinite(now) || !Number.isFinite(received) || received > now) {
+                throw new RangeError('Invalid input receipt time');
+            }
+            deadline = received + inputLifetimeMs;
+            if (now >= deadline) return false;
+        }
         this.#upload(JSON.stringify({ ...input, senderId }));
-        return this.#check(this.#module._JellySubmit(this.#handle)) === 1;
+        const accepted = this.#check(this.#module._JellySubmit(this.#handle)) === 1;
+        if (accepted && this.#nowMs) this.#movementUntil.set(senderId, deadline);
+        return accepted;
+    }
+
+    expireMovement(playerId) {
+        this.#upload(JSON.stringify({ playerId }));
+        this.#check(this.#module._JellyExpireMovement(this.#handle));
+        this.#movementUntil.delete(playerId);
+    }
+
+    removePlayer(playerId) {
+        this.#upload(JSON.stringify({ playerId }));
+        const removed = this.#check(this.#module._JellyRemovePlayer(this.#handle)) === 1;
+        this.#movementUntil.delete(playerId);
+        return removed;
     }
 
     step(ticks = 1) {
         if (!Number.isInteger(ticks) || ticks < 1 || ticks > 50) throw new RangeError('Expected 1 to 50 ticks');
+        if (this.#nowMs) {
+            const now = this.#nowMs();
+            for (const [id, deadline] of this.#movementUntil) {
+                if (now >= deadline) this.expireMovement(id);
+            }
+        }
         return this.#check(this.#module._JellyStep(this.#handle, ticks));
     }
 
@@ -87,11 +131,13 @@ class Game {
 
     reset() {
         this.#check(this.#module._JellyReset(this.#handle));
+        this.#movementUntil.clear();
     }
 
     dispose() {
         if (this.#handle) {
             this.#check(this.#module._JellyDestroy(this.#handle));
+            this.#movementUntil.clear();
             this.#handle = 0;
         }
     }

@@ -30,6 +30,10 @@ void AndroidProfiler::Open(const std::filesystem::path& directory)
     csv.open(directory / "frame-profile.csv", std::ios::trunc);
     csv << "kind,stage,frame,duration_ms,game_ms,render_cpu_ms,swap_wait_ms,fixed_steps\n"
         << std::fixed << std::setprecision(3);
+    onlineCsv.imbue(std::locale::classic());
+    onlineCsv.open(directory / "online-profile.csv", std::ios::trunc);
+    onlineCsv << "frame,segment,mode,role,route,tick,snapshots,arrival_ms,queue_ms\n"
+        << std::fixed << std::setprecision(3);
 #if JELLYGAME_PROFILE_DETAILS
     details.imbue(std::locale::classic());
     details.open(directory / "profile-details.csv", std::ios::trunc);
@@ -92,6 +96,7 @@ void AndroidProfiler::ResetFrame()
 {
     if (previousSeconds > 0 && csv) {
         csv.flush();
+        onlineCsv.flush();
 #if JELLYGAME_PROFILE_DETAILS
         details.flush();
 #endif
@@ -121,7 +126,7 @@ void AndroidProfiler::Presented(bool playing, double seconds)
 }
 
 void AndroidProfiler::EndFrame(double gameMs, double renderCpuMs, double swapWaitMs, std::size_t steps,
-    const ProfileMeasurements& measurements, const char* scenario)
+    const ProfileMeasurements& measurements, const char* scenario, const OnlineFrameSample& online)
 {
     if (frameSeconds == 0) {
         return;
@@ -129,6 +134,10 @@ void AndroidProfiler::EndFrame(double gameMs, double renderCpuMs, double swapWai
     // Time the current frame from its loop entry to the next entry. Its CPU phases
     // therefore belong to the previous entry when the next interval becomes known.
     const double frameMs = (frameSeconds - previousSeconds) * 1000;
+    if (previousSeconds == 0) {
+        ++segment;
+        recent = {};
+    }
     if (previousSeconds > 0 && frameMs > 0) {
         previousSample.frameMs = frameMs;
         recent.Add(previousSample);
@@ -136,12 +145,30 @@ void AndroidProfiler::EndFrame(double gameMs, double renderCpuMs, double swapWai
             csv << "frame,game," << ++sequence << ',' << frameMs << ',' << previousSample.gameMs << ','
                 << previousSample.renderCpuMs << ',' << previousSample.swapWaitMs << ','
                 << previousSample.fixedSteps << '\n';
+            if (!previousOnline.mode.empty() && onlineCsv) {
+                // Keep the tick and receive times aligned with the preceding frame's CPU measurements.
+                const auto& receipt = previousOnline.receipt;
+                const char* route = receipt.route == StageFive::Route::Direct ? "direct" :
+                    receipt.route == StageFive::Route::Relay ? "relay" : "";
+                onlineCsv << sequence << ',' << segment << ',' << previousOnline.mode << ','
+                    << (previousOnline.host ? "host" : "guest") << ',' << route << ',' << previousOnline.tick
+                    << ',' << receipt.count << ',';
+                if (receipt.count) {
+                    using Milliseconds = std::chrono::duration<double, std::milli>;
+                    onlineCsv << Milliseconds(receipt.received.time_since_epoch()).count() << ','
+                        << Milliseconds(receipt.queued).count();
+                } else {
+                    onlineCsv << ',';
+                }
+                onlineCsv << '\n';
+            }
 #if JELLYGAME_PROFILE_DETAILS
             WriteDetails(previousScenario, sequence, previousDetails);
 #endif
         }
     }
     previousSeconds = frameSeconds;
+    previousOnline = online;
     previousSample = {0, gameMs, renderCpuMs, swapWaitMs, steps};
 #if JELLYGAME_PROFILE_DETAILS
     previousDetails = measurements;
@@ -157,6 +184,7 @@ void AndroidProfiler::Publish(bool playing, double seconds)
     nextPublishSeconds = seconds + 0.25;
     if (csv) {
         csv.flush();
+        onlineCsv.flush();
     }
 #if JELLYGAME_PROFILE_DETAILS
     details.flush();
@@ -170,8 +198,16 @@ void AndroidProfiler::Publish(bool playing, double seconds)
              << "P95 " << stats.p95Ms << "  Max " << stats.maxMs << " ms  (>33.3 ms "
              << stats.slowFrames << '/' << stats.count << ")\n"
              << "Game " << stats.gameMs << "  Render CPU " << stats.renderCpuMs
-             << "  Swap wait " << stats.swapWaitMs << " ms\n"
-             << "Fixed steps/frame " << stats.fixedSteps << '\n';
+             << "  Swap wait " << stats.swapWaitMs << " ms\n";
+        if (!previousOnline.mode.empty()) {
+            line << previousOnline.mode << (previousOnline.host ? " HOST" : " GUEST") << " tick " << previousOnline.tick;
+            if (!previousOnline.host) {
+                line << " states " << previousOnline.receipt.count;
+            }
+            line << '\n';
+        } else {
+            line << "Fixed steps/frame " << stats.fixedSteps << '\n';
+        }
     } else {
         line << "Collecting frame timings during gameplay\n";
     }

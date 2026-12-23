@@ -1,8 +1,10 @@
 #include "WorldView.h"
 #include "HostSession.h"
 #include "GuestSession.h"
+#include "UnitySpace.h"
 
 #include <algorithm>
+#include <cmath>
 #include <iostream>
 #include <stdexcept>
 
@@ -72,6 +74,11 @@ void Verify(const Json& scene, Json recording)
         detached.tints.at(frame.jellies.front().id) == glm::vec3(1, 0, 0), "Lost paint or result");
     Require(detached.RotorTransform("candy") == transform && detached.BodyTransform("scale") == transform &&
         detached.RendererHidden("draw") && detached.PuddingTime("spring") == 0.5f, "Dynamic state lost");
+    frame.jellies.front().ownerId = "other";
+    frame.jellies.front().tint = glm::ivec3(0, 0, 255);
+    detached.ReadSnapshot(JellyCore::ReadSnapshot(JellyCore::Encode(frame)), "me", scene);
+    Require(detached.tints.size() == 1 && detached.tints.at(frame.jellies.front().id) == glm::vec3(0, 0, 1),
+        "Repaint did not replace the old owner's tint");
     detached.ReadSnapshot(first, "me", scene);
     Require(!detached.result && detached.tints.empty() && !detached.elapsedMs, "Stale mode data");
     Require(detached.RotorTransform("candy") == glm::mat4(1) && !detached.RendererHidden("draw") &&
@@ -86,6 +93,74 @@ void Verify(const Json& scene, Json recording)
     throw std::runtime_error("Duplicate tick accepted");
 }
 
+
+void VerifyPickupPlacement(const StageAsset::ContentSource& content, const Json& scene, const WorldView& survival)
+{
+    WorldView paint;
+    paint.mode = "color_paint";
+    const auto& templates = scene.at("map").at("templates");
+    for (std::size_t index = 0; index < 6; ++index) {
+        const auto& source = templates.at(index);
+        const auto& draw = source.at("draw");
+        const auto mesh = content.LoadGeometry(std::filesystem::u8path(draw.at("meshFile").get<std::string>()), draw.at("id"));
+        const auto start = UnitySpace::ConvertVector(StageAsset::Vec3(source.at("position")));
+        const auto original = StageAsset::ModelMatrix(draw.at("localToWorld"));
+        Require(!mesh.vertices.empty(), "Missing pickup geometry");
+        auto low = mesh.vertices.front().position, high = low;
+        for (const auto& vertex : mesh.vertices) {
+            low = glm::min(low, vertex.position);
+            high = glm::max(high, vertex.position);
+        }
+
+        const auto pose = UnitySpace::MakeTransform({3, 0.1f, -2}, glm::angleAxis(0.7f, glm::vec3(0, 1, 0)), glm::vec3(1));
+        const auto model = survival.JellyModel(pose, start, original, low, high);
+        float feet = (model * glm::vec4(mesh.vertices.front().position, 1)).y;
+        for (const auto& vertex : mesh.vertices) {
+            feet = std::min(feet, (model * glm::vec4(vertex.position, 1)).y);
+        }
+        // The transformed bounds can extend slightly beyond the actual toes.
+        Require(feet >= 0.099f && feet < 0.13f, "Pickup clipped into the biscuit or floated above it");
+        auto falling = pose;
+        falling[3].y -= 4;
+        const auto dropped = survival.JellyModel(falling, start, original, low, high);
+        Require(std::abs(model[3].y - dropped[3].y - 4) < 0.001f, "Pickup did not follow the falling snapshot");
+        Require(paint.JellyModel(pose, start, original, low, high) ==
+            pose * glm::translate(glm::mat4(1), -start) * original, "Survival offset leaked into paint");
+    }
+}
+
+void VerifySurvival(const StageAsset::ContentSource& content, const Json& recording)
+{
+    const auto scene = content.ReadJson("play.json");
+    const TileVisual tiles(content, scene);
+    JellyCore::TileState tile{12, {0, 0, 0}, "normal", 0};
+    const auto normal = tiles.Sample(tile, 0);
+    Require(normal && !normal->tint && normal->model[1][1] > 0 && normal->model[2][2] > 0 &&
+        std::abs(normal->model[1][2]) < 0.001f, "Cookie should lie flat in the arena");
+    tile.phase = "blinking";
+    const auto warning = tiles.Sample(tile, 299);
+    const auto next = tiles.Sample(tile, 319);
+    Require(warning && next && warning->tint && warning->tint->r > warning->tint->g &&
+        warning->model != next->model && tile.position == glm::vec3(0), "Tile warning missing or moved collision");
+    tile.phase = "gone";
+    Require(!tiles.Sample(tile, 320), "Fallen tile still visible");
+
+    auto snapshot = JellyCore::ReadSnapshot(recording.at("snapshots").front());
+    snapshot.mode = "survival";
+    snapshot.tiles.push_back(tile);
+    auto& player = snapshot.players.front();
+    player.status.level = 1;
+    WorldView view;
+    view.ReadSnapshot(snapshot, player.id, scene);
+    VerifyPickupPlacement(content, scene, view);
+    const auto camera = view.camera;
+    Require(view.CameraSize() == 11.5f, "Incorrect survival zoom");
+    player.position.y -= 15;
+    player.status.level = 2;
+    view.ReadSnapshot(snapshot, player.id, scene);
+    Require(glm::length(view.camera - camera) < 0.001f && std::abs(view.CameraSize() - 12.6f) < 0.001f,
+        "Survival camera followed a falling player or missed growth");
+}
 
 void VerifySessionView(
     const StageAsset::ContentSource& content,
@@ -202,6 +277,7 @@ int main(int argc, char** argv)
         const StageAsset::ContentSource content(std::filesystem::u8path(argv[1]));
         const StageAsset::ContentSource fixtures(std::filesystem::u8path(argv[2]));
         Verify(content.ReadJson("play.json"), fixtures.ReadJson("playback.json"));
+        VerifySurvival(content, fixtures.ReadJson("playback.json"));
         VerifySessionView(content, fixtures);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

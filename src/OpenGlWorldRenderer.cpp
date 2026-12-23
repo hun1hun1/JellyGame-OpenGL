@@ -2,6 +2,7 @@
 
 #include "OpenGlWorldShaders.h"
 #include "UnitySpace.h"
+#include "WorldView.h"
 
 #include <glm/gtc/matrix_inverse.hpp>
 
@@ -464,8 +465,8 @@ struct Call {
     glm::vec3 center;
     std::size_t slot;
     int layer;
-    bool cast, receive, player;
-    glm::vec3 playerTint{1};
+    bool cast, receive;
+    std::optional<glm::vec3> tint;
 };
 
 bool Visible(const MeshBuffer& mesh, const glm::mat4& transform, float padding)
@@ -573,16 +574,22 @@ public:
             mapSize, mapNear, mapFar) : glm::perspective(glm::radians(map.at("fov").get<float>()), mapAspect, mapNear, mapFar);
         const Camera miniCamera{miniView, miniProjection, *mapPosition, miniRotation * glm::vec3(0, 0, -1),
             LinearColor(Color(map.at("clear"))), map.at("mask"), map.at("clearFlags"), map.at("fov"), mapOrtho};
-        const Camera mainCamera{frame.view, frame.projection, frame.camera,
+        Camera mainCamera{frame.view, frame.projection, frame.camera,
             glm::normalize(glm::vec3(glm::inverse(frame.view)[2]) * -1.0f), LinearColor(Color(settings.at("clearColor"))),
             settings.at("cameraMask"), settings.at("clearFlags"), settings.at("perspectiveFov"), frame.orthographic};
+        if (frame.survival) {
+            mainCamera.clear = LinearColor(StageFive::TileVisual::milkColor);
+            mainCamera.clearFlags = 2;
+        }
         const auto calls = MakeCalls(items, frame);
         RenderShadows(calls, mainCamera, frame);
         RenderCamera(main, mainCamera, calls, frame);
-        RenderShadows(calls, miniCamera, frame);
-        RenderCamera(minimap, miniCamera, calls, frame);
+        if (!frame.survival) {
+            RenderShadows(calls, miniCamera, frame);
+            RenderCamera(minimap, miniCamera, calls, frame);
+        }
         const auto glow = RenderBloom();
-        Composite(main, width, height, !frame.comparison && !frame.hideMinimap, frame.previewLens, true, glow);
+        Composite(main, width, height, !frame.comparison && !frame.hideMinimap && !frame.survival, frame.previewLens, true, glow);
     }
 
     void CaptureMinimap(const fs::path& path)
@@ -664,8 +671,11 @@ private:
             const auto& materials = data.at("materials");
             for (std::size_t slot = 0; slot < std::min(item.mesh->submeshes.size(), materials.size()); ++slot) {
                 calls.push_back({item.mesh, &catalog.GetSurface(materials.at(slot)), model, center, slot, data.at("layer"),
-                    data.at("castShadows"), data.at("receiveShadows"), item.player, item.playerTint});
+                    data.at("castShadows"), data.at("receiveShadows"), item.tint});
             }
+        }
+        if (frame.survival) {
+            return calls;
         }
         for (const auto& icon : icons) {
             auto model = icon.draw.model;
@@ -673,7 +683,7 @@ private:
                 model = arrow * model;
             }
             calls.push_back({icon.draw.mesh.get(), &icon.surface, model, glm::vec3(model[3]), 0,
-                icon.source.at("layer"), false, false, false});
+                icon.source.at("layer"), false, false, std::nullopt});
         }
         return calls;
     }
@@ -760,16 +770,20 @@ private:
         world.Set("cutoff", surface.cutoff);
         world.Set("uvScale", surface.uvScale);
         world.Set("uvOffset", surface.uvOffset);
-        auto base = surface.base, second = surface.second;
-        if (call.player && !frame.originalColors && surface.kind == 1) {
-            base = glm::vec4(Linear(call.playerTint), 1);
-            second = glm::vec4(Linear(glm::mix(call.playerTint, glm::vec3(1), settings.value("playerLightness", 0.6f))), 1);
+        auto base = surface.base, second = surface.second, fresnel = surface.fresnel;
+        if (call.tint && !frame.originalColors) {
+            // Painted jellies use the owner's base color but keep their own rim and highlights.
+            base = glm::vec4(Linear(*call.tint), 1);
+            if (surface.kind == 1) {
+                second = glm::vec4(Linear(glm::mix(*call.tint, glm::vec3(1), settings.value("playerLightness", 0.6f))), 1);
+                fresnel = base;
+            }
         }
         world.Set("baseColor", base);
         BindTexture(0, GL_TEXTURE_2D, surface.albedo);
         if (!depthOnly) {
             world.Set("secondColor", second);
-            world.Set("fresnelColor", call.player && !frame.originalColors && surface.kind == 1 ? base : surface.fresnel);
+            world.Set("fresnelColor", fresnel);
             world.Set("reflectColor", surface.reflect);
             world.Set("emissionColor", surface.lightEmission);
             world.Set("shallowColor", surface.shallow);

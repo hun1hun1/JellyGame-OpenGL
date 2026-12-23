@@ -43,6 +43,10 @@ void WorldView::ReadSnapshot(const JellyCore::WorldSnapshot& snapshot, const std
         throw std::invalid_argument("Missing local player in snapshot");
     }
     next.camera = next.player.position + UnitySpace::ConvertVector(Vec3(data.at("cameraOffset")));
+    if (!next.tiles.empty()) {
+        // Keep the survival arena in view when the player jumps or falls through a tile.
+        next.camera.y += next.tiles.front().position.y - next.player.position.y;
+    }
     next.cameraRotation = Rotation(data.at("cameraRotation"));
     for (const auto& entry : data.at("colorRules")) {
         next.goalColors.at(entry.at("type").get<std::size_t>()) =
@@ -83,6 +87,26 @@ void WorldView::ReadSnapshot(const JellyCore::WorldSnapshot& snapshot, const std
 const std::vector<StageTwo::Jelly>& WorldView::Jellies() const
 {
     return local ? local->GetJellies() : jellies;
+}
+
+glm::mat4 WorldView::JellyModel(const glm::mat4& pose, glm::vec3 start, const glm::mat4& drawModel,
+    glm::vec3 meshMin, glm::vec3 meshMax) const
+{
+    auto model = pose * glm::translate(glm::mat4(1), -start) * drawModel;
+    if (mode == "survival") {
+        // A pickup's Y tracks its feet, including during a fall. Project the rotated
+        // mesh bounds onto world Y because the exported bear stands along local Z.
+        const glm::vec3 vertical(model[0].y, model[1].y, model[2].y);
+        const auto bottom = glm::min(vertical * meshMin, vertical * meshMax);
+        model[3].y = pose[3].y - (bottom.x + bottom.y + bottom.z);
+    }
+    return model;
+}
+
+float WorldView::CameraSize() const
+{
+    // The web survival camera zooms out with growth independently of the classic camera.
+    return tiles.empty() ? player.status.cameraSize : 11.5f + 1.1f * std::max(0, player.status.level - 1);
 }
 
 bool WorldView::RendererHidden(const std::string& id) const
@@ -128,21 +152,33 @@ TileVisual::TileVisual(const ContentSource& content, const Json& scene)
     }
     const auto& draw = world.at(index).at("draw");
     const auto mesh = content.LoadGeometry(std::filesystem::u8path(draw.at("meshFile").get<std::string>()), draw.at("id"));
-    const auto original = ModelMatrix(draw.at("localToWorld"));
+    // The cookie lies flat in mesh space. The classic map turns this instance on its side.
     glm::vec3 low(1e9f), high(-1e9f);
     for (const auto& v : mesh.vertices) {
-        const auto point = glm::vec3(original * glm::vec4(v.position, 1));
-        low = glm::min(low, point);
-        high = glm::max(high, point);
+        low = glm::min(low, v.position);
+        high = glm::max(high, v.position);
     }
     const auto center = glm::vec3((low.x + high.x) / 2, high.y, (low.z + high.z) / 2);
-    model = glm::scale(glm::mat4(1), glm::vec3(10, 1, 10) / glm::max(high - low, glm::vec3(0.001f))) *
-        glm::translate(glm::mat4(1), -center) * original;
+    model = glm::scale(glm::mat4(1), glm::vec3(10, 1.6f, 10) / glm::max(high - low, glm::vec3(0.001f))) *
+        glm::translate(glm::mat4(1), -center);
 }
 
-glm::mat4 TileVisual::Model(const JellyCore::TileState& tile) const
+std::optional<TileVisual::Instance> TileVisual::Sample(const JellyCore::TileState& tile, JellyCore::Counter elapsedMs) const
 {
-    return glm::translate(glm::mat4(1), tile.position) * model;
+    if (tile.phase == "gone") {
+        return std::nullopt;
+    }
+    auto position = tile.position;
+    std::optional<glm::vec3> tint;
+    if (tile.phase == "blinking") {
+        // Use match time so playback and both clients show the same warning before a tile drops.
+        const float time = elapsedMs * 0.001f;
+        const float pulse = 0.5f + 0.5f * std::sin(time * 24.0f + tile.id * 0.6f);
+        tint = glm::mix(glm::vec3(1), glm::vec3(1, 0.14f, 0.16f), 0.25f + 0.65f * pulse);
+        position.x += 0.14f * std::sin(time * 48.0f + tile.id);
+        position.z += 0.14f * std::cos(time * 44.0f + tile.id);
+    }
+    return Instance{glm::translate(glm::mat4(1), position) * model, tint};
 }
 
 SnapshotPlayback::SnapshotPlayback(const Json& recording, const Json& scene)

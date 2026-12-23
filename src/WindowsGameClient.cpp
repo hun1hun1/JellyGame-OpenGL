@@ -564,7 +564,7 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
             continue;
         }
         const float aspect = static_cast<float>(width) / height;
-        const float size = comparison != nullptr ? comparison->at("size").get<float>() : status.cameraSize;
+        const float size = comparison != nullptr ? comparison->at("size").get<float>() : world.CameraSize();
         const auto playerPosition = comparison != nullptr ? UnitySpace::ConvertVector(Vec3(comparison->at("position"))) :
             world.player.position;
         const auto cameraPosition = comparison != nullptr ? playerPosition + UnitySpace::ConvertVector(Vec3(scene.at("cameraOffset"))) :
@@ -592,11 +592,11 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
             glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         }
         const auto submit = [&](const Draw& draw, const Json& source, const MeshBuffer& mesh,
-            const glm::mat4& model, bool isPlayer = false, glm::vec3 legacyColor = glm::vec3(1)) {
+            const glm::mat4& model, std::optional<glm::vec3> tint = std::nullopt, glm::vec3 legacyColor = glm::vec3(1)) {
             if (passes) {
-                items.push_back({&source, &mesh, model, isPlayer, legacyColor});
+                items.push_back({&source, &mesh, model, tint});
             } else {
-                RenderDraw(program, draw, mesh, viewProjection, model, legacyColor);
+                RenderDraw(program, draw, mesh, viewProjection, model, tint.value_or(legacyColor));
             }
         };
         if (!world.tiles.empty()) {
@@ -605,8 +605,8 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
             }
             const auto& item = terrain.at(tileVisual->index);
             for (const auto& tile : world.tiles) {
-                if (tile.phase != "gone" && (tile.phase != "blinking" || world.elapsedMs % 300 < 220)) {
-                    submit(item.draw, *item.source, *item.draw.mesh, tileVisual->Model(tile));
+                if (const auto instance = tileVisual->Sample(tile, world.elapsedMs)) {
+                    submit(item.draw, *item.source, *item.draw.mesh, instance->model, instance->tint);
                 }
             }
         }
@@ -646,19 +646,20 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
                 if (!jelly.IsConsumed()) {
                     const auto& visual = jelly.visualTemplate >= 0 ? spawnedDraws.at(jelly.visualTemplate) : jellyDraws.at(index);
                     const auto rotation = wholeMap ? jelly.rotation : glm::quat(1, 0, 0, 0);
-                    const auto model = UnitySpace::MakeTransform(jelly.position, rotation, glm::vec3(1)) *
-                        glm::translate(glm::mat4(1), -visual.start) * visual.draw.model;
                     auto mesh = visual.draw.mesh;
                     if (jelly.walking && visual.motion != nullptr && !visual.motion->is_null()) {
                         if (auto animated = AnimatedMesh(graphics, *visual.motion, jelly.walkTime, true)) {
                             mesh = animated;
                         }
                     }
+                    const auto pose = UnitySpace::MakeTransform(jelly.position, rotation, glm::vec3(1));
+                    const auto model = world.JellyModel(pose, visual.start, visual.draw.model, mesh->boundsMin, mesh->boundsMax);
                     const auto color = static_cast<std::size_t>(jelly.type);
                     const auto tint = color < 6 ? glm::vec3(world.goalColors.at(color)) / 255.0f : glm::vec3(1);
                     const auto painted = world.tints.find(jelly.id);
-                    submit(visual.draw, *visual.source, *mesh, model, painted != world.tints.end(),
-                        painted != world.tints.end() ? painted->second : glm::mix(glm::vec3(1), tint, 0.72f));
+                    submit(visual.draw, *visual.source, *mesh, model,
+                        painted != world.tints.end() ? std::optional{painted->second} : std::nullopt,
+                        glm::mix(glm::vec3(1), tint, 0.72f));
                 }
             }
         }
@@ -679,7 +680,7 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
         }
         const auto playerColor = glm::vec3(status.renderedColor) / 255.0f;
         if (world.player.alive) {
-            submit(player, scene.at("player"), *playerMesh, model, true, playerColor);
+            submit(player, scene.at("player"), *playerMesh, model, playerColor);
         }
         for (const auto& other : world.others) {
             if (!other.alive) {
@@ -687,7 +688,7 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
             }
             const auto pose = UnitySpace::MakeTransform(other.position, other.rotation,
                 glm::vec3(other.status.modelScale)) * childModel;
-            submit(player, scene.at("player"), *player.mesh, pose, true, glm::vec3(other.status.renderedColor) / 255.0f);
+            submit(player, scene.at("player"), *player.mesh, pose, glm::vec3(other.status.renderedColor) / 255.0f);
         }
         if (water.mesh) {
             submit(water, scene.at("visual").at("waterProbe"), *water.mesh, water.model);
@@ -696,7 +697,7 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
             const float time = comparison != nullptr ? comparison->value("shaderTime", 0.0f) : sceneTime;
             passes->Render(items, {view, projection, cameraPosition, playerPosition, playerRotation, playerColor, time, delta,
                 orthographic, comparison != nullptr, comparison != nullptr && viewName != L"start", previewLens,
-                presentation && !presentation->ShowsMinimap()}, width, height);
+                presentation && !presentation->ShowsMinimap(), !world.tiles.empty()}, width, height);
         }
 
         if (presentation) {
@@ -715,7 +716,7 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
         }
         if (!capture.empty()) {
             CaptureImage(images.Get(), capture, width, height);
-            if (passes && !presentation) {
+            if (passes && !presentation && world.tiles.empty()) {
                 auto mapCapture = capture;
                 mapCapture.replace_extension(std::wstring(L".minimap") + capture.extension().wstring());
                 passes->CaptureMinimap(mapCapture);

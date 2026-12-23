@@ -2,13 +2,14 @@
 
 #include "OpenGlResources.h"
 
+#include <optional>
+
 namespace StageFour {
 struct Item {
     const StageAsset::Json* source;
     const StageRender::MeshBuffer* mesh;
     glm::mat4 model;
-    bool player = false;
-    glm::vec3 playerTint{1};
+    std::optional<glm::vec3> tint;
 };
 
 struct Frame {
@@ -17,7 +18,7 @@ struct Frame {
     glm::quat rotation;
     glm::vec3 playerColor;
     float time, delta;
-    bool orthographic, comparison, originalColors, previewLens, hideMinimap = false;
+    bool orthographic, comparison, originalColors, previewLens, hideMinimap = false, survival = false;
 };
 
 class Passes {

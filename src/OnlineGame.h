@@ -12,6 +12,7 @@ public:
     void Background();
     void LoadFailed();
     TransportStats Stats() const { return transport ? transport->Stats() : TransportStats{}; }
+    SnapshotReceipt LastReceipt() const { return match ? match->LastReceipt() : SnapshotReceipt{}; }
     OnlinePanel panel;
 
 private:

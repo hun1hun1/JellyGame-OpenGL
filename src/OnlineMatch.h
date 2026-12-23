@@ -11,6 +11,14 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+// Counts complete snapshots accepted by the guest, not individual WebSocket fragments.
+struct SnapshotReceipt {
+    Counter count = 0;
+    Route route = Route::Pending;
+    TimePoint received{};
+    std::chrono::steady_clock::duration queued{};
+};
+
 class OnlineMatch {
 public:
     OnlineMatch(RoomTransport& transport, SocketId server, ClientSessionController& sessions,
@@ -29,6 +37,7 @@ public:
     bool ResultExpired(TimePoint now) const { return finalDeadline && now >= *finalDeadline && !Finished(); }
     const auto& Config() const { return config; }
     Counter Generation() const { return generation; }
+    SnapshotReceipt LastReceipt() const { return lastReceipt; }
     std::string Status() const;
 
 private:
@@ -55,6 +64,7 @@ private:
     SocketId offered = 0;
     std::string token;
     SnapshotAssembler assembler;
+    SnapshotReceipt lastReceipt;
     InputRecovery recovery;
     std::optional<TimePoint> start;
     std::optional<TimePoint> finalDeadline;

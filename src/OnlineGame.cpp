@@ -247,6 +247,7 @@ void OnlineGame::Show()
     panel.loading = match && !panel.playing && !match->Finished();
     panel.buttons.clear();
     panel.hud.clear();
+    panel.showClassicGoal = true;
     panel.notice = notice;
     const auto button = [&](std::string action, std::string label, bool selected = false) {
         panel.buttons.push_back({std::move(action), std::move(label), selected});
@@ -299,7 +300,23 @@ void OnlineGame::Show()
         if (panel.playing) {
             const auto& world = sessions.GetWorldView();
             const auto& player = world.player;
-            panel.hud = panel.title + "  /  " + world.mode + "  /  SCORE " + std::to_string(player.status.score);
+            panel.showClassicGoal = world.mode != "survival" && world.mode != "color_paint";
+            if (world.mode == "survival") {
+                const auto alive = int(player.alive) + std::count_if(world.others.begin(), world.others.end(),
+                    [](const auto& other) { return other.alive; });
+                panel.hud = "SURVIVAL  /  ALIVE " + std::to_string(alive) + "  /  LV." + std::to_string(player.status.level);
+                if (player.status.level < 5) {
+                    panel.hud += "  " + std::to_string(player.status.absorbedSinceGrowth) + "/2";
+                }
+            } else if (world.mode == "color_paint") {
+                const auto& jellies = world.Jellies();
+                const auto total = std::count_if(jellies.begin(), jellies.end(),
+                    [](const auto& jelly) { return !jelly.IsConsumed(); });
+                panel.hud = "PAINT " + std::to_string(player.paintCount) + "/" + std::to_string(total) +
+                    "  /  SCORE " + std::to_string(player.status.score);
+            } else {
+                panel.hud = panel.title + "  /  " + world.mode + "  /  SCORE " + std::to_string(player.status.score);
+            }
             if (player.clearRank) {
                 panel.hud = "CLEAR RANK " + std::to_string(player.clearRank);
             } else if (!player.alive) {

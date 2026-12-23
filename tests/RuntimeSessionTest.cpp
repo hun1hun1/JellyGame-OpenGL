@@ -221,11 +221,20 @@ void CheckPlatformFrame()
     const auto widePanel = edgeHud.CenteredPanelViewport();
     Require(widePanel.origin == glm::vec2(210, 0) && widePanel.size == glm::vec2(1920, 1080),
         "The prologue must fill the visible height and center the uncropped panel on the S22.");
-    const auto gamePanel = edgeHud.CenteredGamePanelViewport();
+    using StageFive::Screen;
+    const auto gamePanel = edgeHud.ViewportFor(Screen::Settings);
     Require(gamePanel.origin == glm::vec2(338, 72) && gamePanel.size == edgeHud.ui.size,
         "Game panels must center on the S22 without growing beyond the gameplay UI scale.");
     Require(gamePanel.ToCanvas({1170, 540}) == glm::vec2(0.5f),
         "Centered game panels must map touches through the same viewport.");
+    for (const auto screen : {Screen::GameAudio, Screen::Help, Screen::Result, Screen::GameMenu}) {
+        const auto panel = edgeHud.ViewportFor(screen);
+        Require(panel.origin == gamePanel.origin && panel.size == gamePanel.size,
+            "Opening a game overlay must not shift the canvas or its touch targets.");
+    }
+    Require(edgeHud.ViewportFor(Screen::Game).origin == edgeHud.ui.origin &&
+        edgeHud.ViewportFor(Screen::Menu).size == widePanel.size,
+        "Game panel centering must preserve the HUD and title menu layouts.");
 
     const auto standard = StageTen::ScreenLayout::Make({1280, 720}, {{}, {1280, 720}});
     Require(standard.ui.origin == glm::vec2(0) && standard.ui.size == standard.surfaceSize,
@@ -243,6 +252,9 @@ void CheckPlatformFrame()
     const auto tabletPanel = tablet.CenteredPanelViewport();
     Require(tabletPanel.origin == glm::vec2(0, 96) && tabletPanel.size == glm::vec2(1024, 576),
         "On 4:3, the prologue must retain the full panel and center its unavoidable vertical margins.");
+    Require(tablet.ViewportFor(Screen::GameMenu).ToCanvas({512, 384}) == glm::vec2(0.5f) &&
+        standard.ViewportFor(Screen::GameMenu).ToCanvas({640, 360}) == glm::vec2(0.5f),
+        "The return-to-title panel must remain centered on 4:3 and 16:9 screens.");
 }
 
 void CheckMobileGraphics()

@@ -1,15 +1,24 @@
 #pragma once
 
 #include "ProfileScope.h"
+#include "OnlineMatch.h"
 
 #include <cstddef>
 #include <filesystem>
+#include <string>
 
 #if JELLYGAME_DEBUG_PROFILER
 #include "FrameProfiler.h"
 
 #include <fstream>
 #endif
+
+struct OnlineFrameSample {
+    std::string mode;
+    StageFive::Counter tick = 0;
+    bool host = false;
+    StageFive::SnapshotReceipt receipt;
+};
 
 class AndroidProfiler {
 public:
@@ -22,7 +31,7 @@ public:
     void ResetFrame();
     void Presented(bool playing, double seconds);
     void EndFrame(double gameMs, double renderCpuMs, double swapWaitMs, std::size_t steps,
-        const ProfileMeasurements& measurements, const char* scenario);
+        const ProfileMeasurements& measurements, const char* scenario, const OnlineFrameSample& online);
     void StageDetails(const char* scenario, const ProfileMeasurements& measurements);
     void Publish(bool playing, double seconds);
     bool Collecting() const { return collecting; }
@@ -30,7 +39,10 @@ public:
 private:
     FrameProfiler recent;
     FrameSample previousSample;
+    OnlineFrameSample previousOnline;
     std::ofstream csv;
+    std::ofstream onlineCsv;
+    std::size_t segment = 0;
     double startSeconds;
     double firstTitleMs = 0;
     double loadingSeconds = 0;
@@ -55,7 +67,7 @@ private:
     void BeginFrame() {}
     void ResetFrame() {}
     void Presented(bool, double) {}
-    void EndFrame(double, double, double, std::size_t, const ProfileMeasurements&, const char*) {}
+    void EndFrame(double, double, double, std::size_t, const ProfileMeasurements&, const char*, const OnlineFrameSample&) {}
     void StageDetails(const char*, const ProfileMeasurements&) {}
     void Publish(bool, double) {}
     constexpr bool Collecting() const { return false; }

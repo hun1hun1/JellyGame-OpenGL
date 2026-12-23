@@ -314,6 +314,7 @@ void OnlineMatch::Receive(const NetworkEvent& event, TimePoint now)
     if (snapshot.mode != config.mode || !sessions.ReceiveSnapshot(snapshot)) {
         return;
     }
+    lastReceipt = {lastReceipt.count + 1, route.Path(), event.received, event.queued};
     route.Received(now);
     lastState = now;
     if (awaitingState) {

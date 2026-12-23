@@ -23,7 +23,7 @@ pre { overflow: auto; padding: 1rem; background: #172432 }
 <header><small>JELLYGAME / WASM 09</small><a href="./">다시 실행</a></header>
 <h1>공통 코어 재생 검증</h1>
 <p>브라우저 워커에서 전체 맵을 불러오고, 같은 입력으로 월드를 다시 만들어 결과를 비교합니다.</p>
-<section><strong id="status" role="status">모듈과 콘텐츠를 불러오는 중</strong><progress max="9" value="0"></progress></section>
+<section><strong id="status" role="status">모듈과 콘텐츠를 불러오는 중</strong><progress max="10" value="0"></progress></section>
 <main hidden>
 <h2>경기별 측정</h2>
 <div><table>
@@ -38,6 +38,7 @@ pre { overflow: auto; padding: 1rem; background: #172432 }
 const status = document.querySelector('#status');
 const bar = document.querySelector('progress');
 const labels = { recovery: '누락·손상된 파일과 재시도', single: '한 명 재생', classic: '클래식',
+    host: '호스트 입력 만료·퇴장·재경기',
     eat_battle: '먹기 대전', survival: '생존', color_paint: '색채우기', growth: '메모리 확장과 월드 분리' };
 const worker = new Worker('./BrowserWorker.mjs', { type: 'module' });
 function finish(data) {

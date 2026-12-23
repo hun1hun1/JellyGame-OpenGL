@@ -4,7 +4,9 @@
 
 ## 사각형과 색
 
-스프라이트 이미지, `tint`, 도형 및 출력 옵션 `params`, `artworkRect`를 받습니다. 화면 사각형의 정규화 좌표를 `artworkRect`의 상대 UV로 변환한 뒤 V축을 뒤집으므로 같은 셰이더로 일반 UI, 전체 배경과 크롭 배경을 그립니다. 샘플 색에 틴트를 곱하고 `params.y`가 양수일 때만 RGB를 선형화합니다. 최종 알파에는 이미지와 틴트 알파 및 도형 마스크를 곱합니다. [유니폼](../../../../../../../../android/stage7/app/src/main/shaders/sprite.frag#L2) · [배경 UV와 출력 색](../../../../../../../../android/stage7/app/src/main/shaders/sprite.frag#L29)
+스프라이트 이미지, `tint`, 도형 및 출력 옵션 `params`, `artworkRect`를 받습니다. 화면 사각형의 정규화 좌표를 `artworkRect`의 상대 UV로 변환한 뒤 V축을 뒤집으므로 같은 셰이더로 일반 UI, 전체 배경과 크롭 배경을 그립니다. 샘플 색에 틴트를 곱하고 `params.y`가 양수일 때만 RGB를 선형화합니다. 최종 알파에는 이미지와 틴트 알파 및 도형 마스크를 곱합니다. [유니폼](../../../../../../../../android/stage7/app/src/main/shaders/sprite.frag#L2) · [배경 UV와 출력 색](../../../../../../../../android/stage7/app/src/main/shaders/sprite.frag#L36)
+
+`params.z`는 전체 화면으로 연장하는 이미지에서 테두리를 제외할 거리입니다. 메뉴와 도움말 원본은 모서리에서 세 픽셀까지 투명도가 다릅니다. 가장자리의 UV를 안쪽 네 번째 픽셀 중심(3.5텍셀)으로 제한해 균일한 반투명 배경이 화면 끝까지 이어집니다. 내부의 버튼 위치와 크기는 유지됩니다.
 
 ## 조작 도형
 

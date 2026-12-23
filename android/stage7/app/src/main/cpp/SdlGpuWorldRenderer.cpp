@@ -1083,10 +1083,11 @@ private:
         const bool orthographic = visual->value("orthographic", true);
         const float fov = visual->at("perspectiveFov");
         return {glm::inverse(UnitySpace::MakeTransform(position, rotation, glm::vec3(1))),
-            Project(orthographic, game.player.status.cameraSize, aspect,
+            Project(orthographic, game.CameraSize(), aspect,
                 scene->at("cameraNear"), scene->at("cameraFar"), fov),
-            position, rotation * glm::vec3(0, 0, -1), LinearColor(Color(visual->at("clearColor"))),
-            visual->at("cameraMask"), fov, orthographic, visual->value("clearFlags", 0) == 1};
+            position, rotation * glm::vec3(0, 0, -1),
+            LinearColor(game.tiles.empty() ? Color(visual->at("clearColor")) : StageFive::TileVisual::milkColor),
+            visual->at("cameraMask"), fov, orthographic, game.tiles.empty() && visual->value("clearFlags", 0) == 1};
     }
 
     Camera MapCamera() const
@@ -1144,8 +1145,8 @@ private:
             }
             const auto& draw = terrain.at(tileVisual->index);
             for (const auto& tile : game.tiles) {
-                if (tile.phase != "gone" && (tile.phase != "blinking" || game.elapsedMs % 300 < 220)) {
-                    instances.push_back({&draw, draw.mesh, tileVisual->Model(tile)});
+                if (const auto instance = tileVisual->Sample(tile, game.elapsedMs)) {
+                    instances.push_back({&draw, draw.mesh, instance->model, false, instance->tint});
                 }
             }
         }
@@ -1190,8 +1191,8 @@ private:
                     mesh = animated;
                 }
             }
-            const auto model = UnitySpace::MakeTransform(jelly.position, jelly.rotation, glm::vec3(1)) *
-                glm::translate(glm::mat4(1), -draw.start) * draw.model;
+            const auto pose = UnitySpace::MakeTransform(jelly.position, jelly.rotation, glm::vec3(1));
+            const auto model = game.JellyModel(pose, draw.start, draw.model, mesh->minimum, mesh->maximum);
             const auto paint = game.tints.find(jelly.id);
             if (paint != game.tints.end()) {
                 instances.push_back({&draw, mesh, model, true, paint->second});
@@ -1410,7 +1411,7 @@ private:
                 currentPipeline = pipeline;
             }
             auto data = material.data;
-            if (instance.player) {
+            if (instance.player || instance.tint) {
                 const auto tint = instance.tint.value_or(playerColor);
                 data.base = glm::vec4(Linear(tint), 1);
                 data.second = glm::vec4(Linear(glm::mix(tint, glm::vec3(1),
@@ -1520,14 +1521,20 @@ private:
             }
             const glm::vec4 rect{origin, size};
             auto artworkRect = sprite.uvRect;
+            float edgeInsetTexels = 0;
             if (sprite.backgroundFill == StageTen::BackgroundFill::Cover) {
                 artworkRect = coverRect;
             } else if (background) {
-                // Draw the authored UI inside the safe rectangle while filling the rest of the output.
                 artworkRect = uiRect;
+                // The exported menu and help overlays have a three-texel antialiased rim.
+                // Extend the first uniform texel center without moving the buttons or their hit boxes.
+                if (!sprite.file.empty()) {
+                    edgeInsetTexels = 3.5f;
+                }
             }
             const std::array<glm::vec4, 3> data{sprite.tint,
-                glm::vec4(static_cast<float>(sprite.primitive), OutputIsSrgb() ? 1.f : 0.f, 0, 0), artworkRect};
+                glm::vec4(static_cast<float>(sprite.primitive), OutputIsSrgb() ? 1.f : 0.f, edgeInsetTexels, 0),
+                artworkRect};
             const SDL_GPUTextureSamplerBinding binding{images[index], clampSampler};
             SDL_PushGPUVertexUniformData(commands, 0, &rect, sizeof(rect));
             SDL_PushGPUFragmentUniformData(commands, 0, data.data(), sizeof(data));

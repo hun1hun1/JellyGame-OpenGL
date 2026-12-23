@@ -5,6 +5,41 @@ const {analyze,legacy,timeline,csv} = require('./analyze.cjs');
 const {unpack,thermal,sampleClock} = require('./capture.cjs');
 const {compare} = require('./compare.cjs');
 const {layout} = require('./growth.cjs');
+const {analyzeOnline} = require('./online.cjs');
+
+const frameLog = ['kind,stage,frame,duration_ms,game_ms,render_cpu_ms,swap_wait_ms,fixed_steps',
+    'load,first_title,,100,,,,', ...[1,2,3,4,5,6].map(n => 'frame,game,' + n + ',16,1,8,2,0')].join('\n');
+const onlineHeader = 'frame,segment,mode,role,route,tick,snapshots,arrival_ms,queue_ms\n';
+test('multiplayer joins by frame and counts each accepted snapshot only once', () => {
+    const online = onlineHeader + [
+        '2,1,survival,guest,direct,2,1,100,3',
+        '3,1,survival,guest,direct,2,1,100,3',
+        '4,1,survival,guest,direct,4,2,150,7',
+        '5,1,survival,guest,direct,9,4,250,4',
+        '6,1,survival,guest,relay,11,5,350,1'
+    ].join('\n');
+    const [direct, relay] = analyzeOnline(frameLog, online);
+    assert.equal(direct.loop.intervals, 4);
+    assert.equal(direct.repeatedTickPairs, 1);
+    assert.equal(direct.arrivalIntervals, 1);
+    assert.equal(direct.arrivalP95, 50);
+    assert.equal(direct.queueP95, 7);
+    assert.equal(direct.batched, 1);
+    assert.equal(relay.arrivalP95, null);
+    assert.equal(relay.queueP95, 1);
+});
+test('online analysis separates sessions, render scales and missing frames', () => {
+    const online = onlineHeader + [1,2,3,5].map(n =>
+        n + ',' + (n === 1 ? 1 : 2) + ',classic,host,,1,0,,').join('\n');
+    const details = ['scenario,frame,phase,calls,duration_ms', 'renderer_init,0,graphics_device,1,22',
+        ...[1,2,3,5].map(n => (n <= 2 ? 'play_80' : 'play_60') + ',' + n + ',online_update,1,' + n)].join('\n');
+    const groups = analyzeOnline(frameLog, online, details);
+    assert.deepEqual(groups.map(r => r.onlineUpdateP95), [1,2,3,5]);
+    assert.ok(groups.every(r => r.arrivalP95 === null && r.queueP95 === null && !r.adjacentPairs));
+    assert.throws(() => analyzeOnline(frameLog, online.replace('5,2,classic', '7,2,classic')), /Unmatched/);
+    assert.throws(() => analyzeOnline(frameLog, onlineHeader), /No online frames/);
+});
+
 const base = {seconds:-1,scene:'game',fps:60,scale:80,preferred:80060,automatic:'0',phase:'Lv1',target:'1872x864'};
 test('clock check uses the midpoint of the fastest ADB sample',()=>{
     const ticks=[0n,340n,400n,440n,500n,620n];

@@ -11,6 +11,9 @@ public:
         const StageAsset::Json& scene);
 
     const std::vector<StageTwo::Jelly>& Jellies() const;
+    glm::mat4 JellyModel(const glm::mat4& pose, glm::vec3 start, const glm::mat4& drawModel,
+        glm::vec3 meshMin, glm::vec3 meshMax) const;
+    float CameraSize() const;
     bool RendererHidden(const std::string& id) const;
     glm::mat4 BodyTransform(const std::string& id) const;
     glm::mat4 RotorTransform(const std::string& id) const;
@@ -40,8 +43,14 @@ private:
 // Fit the exported cookie mesh to the collision box without modifying the source asset.
 class TileVisual {
 public:
+    struct Instance {
+        glm::mat4 model;
+        std::optional<glm::vec3> tint;
+    };
+
     TileVisual(const StageAsset::ContentSource& content, const StageAsset::Json& scene);
-    glm::mat4 Model(const JellyCore::TileState& tile) const;
+    std::optional<Instance> Sample(const JellyCore::TileState& tile, JellyCore::Counter elapsedMs) const;
+    static constexpr glm::vec4 milkColor{0.99f, 0.97f, 0.94f, 1.0f};
     std::size_t index = 0;
 
 private:

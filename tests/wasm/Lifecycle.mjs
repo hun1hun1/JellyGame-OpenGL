@@ -130,6 +130,85 @@ function testRecovery(core, files, sample) {
     expectError(() => game.step(), -1);
 }
 
+function testHost(core, files, sample) {
+    check(core.supportsHostControls, 'Missing WASM host controls');
+    let timeMs = 0;
+    const game = core.createHost(() => timeMs);
+    const [jump, second] = sample.inputs;
+    const move = { ...jump, jumpPressed: false, jumpId: 0 };
+    const config = { ...sample.config, limitSeconds: 8 };
+    const players = () => game.readFrame().snapshot.players;
+    try {
+        upload(game, files);
+        // Compare real motion after deceleration with a normal neutral input at the same tick.
+        let reference;
+        for (const manual of [true, false]) {
+            game.initialize({ config, participants: sample.participants });
+            expectError(() => game.expireMovement('p1'), -2);
+            expectError(() => game.removePlayer('p2'), -2);
+            game.start();
+            expectError(() => game.expireMovement(1), -3);
+            expectError(() => game.removePlayer(''), -3);
+            game.step(50);
+            game.step(50);
+            const received = timeMs;
+            timeMs += 40;
+            check(game.submit('p1', move, received) && game.submit('p2', second), 'Initial moves');
+            timeMs = received + 299;
+            check(!game.submit('p1', move), 'Duplicate renewed movement');
+            check(game.submit('p2', { ...second, sequence: 2 }), 'Second player refresh');
+            game.step(14);
+            check(players().every(p => p.motion === 1), 'Premature expiry');
+            timeMs = received + 300;
+            const stop = { ...move, sequence: 2, moveX: 0 };
+            check(!game.submit('p1', stop, received), 'Accepted 300 ms old queued input');
+            if (manual) check(game.submit('p1', stop), 'Reference stop');
+            game.step(30);
+            const [first, other] = players();
+            check(first.motion === 0 && other.motion === 1 && other.lastSequence === 2, 'Player expiry leaked');
+            if (manual) {
+                reference = first.position;
+                game.reset();
+            } else {
+                check(JSON.stringify(first.position) === JSON.stringify(reference), 'Expired at wrong tick');
+                check(first.lastSequence === 1 && !game.submit('p1', move), 'Expiry reset sequence');
+            }
+        }
+        check(game.submit('p1', { ...jump, sequence: 2 }), 'New input after expiry');
+        game.expireMovement('p1');
+        game.step();
+        const [jumping] = players();
+        check(jumping.lastSequence === 2 && jumping.lastJumpId === 1 && jumping.motion === 2,
+            'Expiration cleared a pending jump');
+        check(game.removePlayer('p2') && !game.removePlayer('p2'), 'Duplicate departure');
+        check(!game.removePlayer('unknown') && !game.submit('p2', { ...second, sequence: 3 }), 'Departed input');
+        game.expireMovement('p2');
+        game.step();
+        const remaining = players();
+        check(remaining.length === 1 && remaining[0].id === 'p1', 'Remaining player lost');
+        check(game.removePlayer('p1') && game.readFrame().snapshot.result.reason === 'aborted', 'Last departure');
+        expectError(() => game.removePlayer('p1'), -2);
+        expectError(() => game.expireMovement('p1'), -2);
+        game.reset();
+        timeMs += 500;
+        game.initialize({ config: { ...config, mode: 'survival', rulesVersion: 'survival-1' },
+            participants: sample.participants });
+        game.start();
+        check(players().length === 2 && game.submit('p2', second), 'Rematch retained previous roster or input');
+        game.step();
+        check(game.removePlayer('p2'), 'Survival departure');
+        const end = game.readFrame().snapshot;
+        check(end.tick === 1 && end.result.reason === 'last_survivor' && end.result.winnerId === 'p1',
+            'Departure must finish survival without another step');
+        expectError(() => game.step(), -2);
+        return { inputLifetimeMs: 300, rematchResult: end.result.reason };
+    } finally {
+        game.dispose();
+        expectError(() => game.expireMovement('p1'), -1);
+        expectError(() => game.removePlayer('p1'), -1);
+    }
+}
+
 function testGrowth(core, files, sample) {
     const games = [];
     const before = core.memory().linearBytes;
@@ -167,6 +246,8 @@ export async function verify(loadCore, read, progress = () => {}) {
     await progress('recovery');
     testRecovery(core, files, pair);
     report.afterRecovery = core.memory();
+    await progress('host');
+    report.host = testHost(core, files, pair);
 
     const reference = [];
     for (let repeat = 0; repeat < 2; ++repeat) {

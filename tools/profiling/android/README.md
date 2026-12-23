@@ -14,6 +14,26 @@ node "$tool/analyze.cjs" build/stage11/s22-baseline-20261208 run +09:00
 
 실측 파일이 없는 PC에서는 GROWTH_DIR을 생략합니다. 내장 회귀 표본은 설정 전환·구간 길이·표면 교체·중복·역행·긴 프레임 등을 재현합니다. 과거 파일은 디렉터리와 접두사, 기기 시간대를 받습니다. 같은 접두사의 display.csv, app.log, operator.log, result.json과 가능한 경우 growth.jsonl을 읽습니다. 과거 결과를 덮어쓰지 않습니다.
 
+## 멀티플레이 프레임과 수신 간격
+
+계측용 APK에서 PERF를 켜고 멀티플레이를 진행한다. 경기 종료 후 앱을 재시작하기 전에 같은 실행의 `files/frame-profile.csv`, `files/online-profile.csv`, 상세 계측을 켠 빌드의 `files/profile-details.csv`를 한 폴더에 모은다. 다음 예시는 로컬 ADB에 기기 한 대가 연결된 경우다. 패키지 이름은 실제 설치본에 맞춘다.
+
+```powershell
+$package = 'com.jellygame.stage7.profile'
+$out = "build/online-$(Get-Date -Format yyyyMMdd-HHmmss)"
+New-Item -Type Directory -Path $out | Out-Null
+foreach ($file in 'frame-profile.csv','online-profile.csv','profile-details.csv') {
+    adb exec-out run-as $package cat "files/$file" | Set-Content -Encoding ascii "$out/$file"
+    if ($LASTEXITCODE -ne 0) { throw "Failed to read $file" }
+}
+node tools/profiling/android/online.cjs $out
+```
+
+- `frame`으로 표를 연결한다. 계측 중단·재개, 경기, 역할, 수신 경로, 상세 기록의 렌더 비율이 바뀌면 구간을 분리한다. `loop`는 앱 루프 시작 간격이다. 실제 화면 표시 시각은 아래의 SurfaceFlinger 계측으로 별도 확인한다.
+- `game_ms`에는 `online_update`가 포함된다. 두 값을 더하면 중복된다. `fixed_steps`는 호스트에서 진행한 틱 수이며 게스트에서는 0이다. `repeatedTickPairs`는 인접한 두 프레임의 월드 틱이 같은 횟수다. 정지 화면이나 유실 패킷 수를 뜻하지 않는다.
+- 게스트의 `snapshots`는 적용한 완성 상태의 누계다. `arrival_ms`는 마지막 조각의 단조 시계 수신 시각이다. 같은 상태를 표시한 프레임은 한 번만 세며, 누계가 1 늘어난 경우에만 수신 간격을 구한다. 한 프레임에 여러 상태를 적용한 경우는 `batched`로 센다. `queue_ms`는 앱이 해당 이벤트를 꺼내기까지 걸린 시간이다. 네트워크 왕복 시간은 이 값으로 알 수 없다.
+- 시간 단위는 ms이며 `loop.seconds`는 초, `loop.actualFps`는 초당 루프 수다. 호스트는 수신 경로가 비어 있고 수신 통계가 `null`이다. 일반 Release 빌드는 CSV를 생성하지 않는다.
+
 ## 새 실행
 
 1. 설치한 단일 APK와 해당 콘텐츠 경로를 지정합니다. [예시 설정](scenarios/spawn.json)을 복사해 실제 패키지·빌드·그래픽 API와 시간에 맞춥니다. 동일한 실행 ID를 재사용할 수 없습니다.

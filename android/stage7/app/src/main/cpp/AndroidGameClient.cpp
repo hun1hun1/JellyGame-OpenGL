@@ -307,12 +307,7 @@ int main(int, char**)
                     SDL_SendAndroidMessage(graphicsOptionsMessage, showGraphicsOptions)) {
                 graphicsOptionsVisible = showGraphicsOptions;
             }
-            if (screen < StageFive::Screen::GameLoading || screen == StageFive::Screen::Online) {
-                layout.ui = layout.CenteredPanelViewport();
-            } else if (screen == StageFive::Screen::Settings || screen == StageFive::Screen::GameAudio ||
-                    screen == StageFive::Screen::Result) {
-                layout.ui = layout.CenteredGamePanelViewport();
-            }
+            layout.ui = windowLayout.ViewportFor(screen);
             controls.SetOffsets(layout.HudOffset(StageTen::HudAnchor::BottomLeft),
                 layout.HudOffset(StageTen::HudAnchor::BottomRight));
         };
@@ -645,14 +640,23 @@ int main(int, char**)
                 input.jump = true;
                 SDL_Log("STAGE10 touch jump moving=%d axes=%.3f,%.3f", stick, input.axes.x, input.axes.y);
             }
+            // Online simulation and guest snapshot application both happen inside Update().
+            const bool measure = profiler.Collecting() && !capture && ui.PlaysGame();
+            const ProfileCapture frameCapture(measure);
+            const CpuWorkFrame cpuWorkFrame((game || online.panel.playing) && ui.PlaysGame() && accept && !capture);
+            const double gameStart = measure ? ProfileNow() : 0;
+            const auto tickBefore = measure && online.panel.playing ? sessions.GetWorldView().tick : 0;
             if (!playback && (online.panel.active || !online.panel.action.empty())) {
                 const auto before = ui.GetScreen();
                 hasPlayedRound = false;
-                online.Update(std::chrono::steady_clock::now(), accept ? input : StageTwo::Input{},
-                    worldGraphicsPrepared, [&](std::string_view event, std::size_t value) {
-                        reportEvent(event, value);
-                        ui.HandleEvent(event, value);
-                    });
+                {
+                    const ProfileScope profile(ProfilePhase::OnlineUpdate);
+                    online.Update(std::chrono::steady_clock::now(), accept ? input : StageTwo::Input{},
+                        worldGraphicsPrepared, [&](std::string_view event, std::size_t value) {
+                            reportEvent(event, value);
+                            ui.HandleEvent(event, value);
+                        });
+                }
                 ui.SyncOnline(online.panel, play.at("font"));
                 if (before != ui.GetScreen()) {
                     clearInput();
@@ -664,11 +668,8 @@ int main(int, char**)
             auto* offline = sessions.GetOffline();
             game = offline ? &offline->game : nullptr;
             auto* session = offline ? &offline->client : nullptr;
-            const bool profileFrame = game && profiler.Collecting() && ui.PlaysGame() && !capture;
-            const ProfileCapture frameCapture(profileFrame);
-            const CpuWorkFrame cpuWorkFrame(game && ui.PlaysGame() && accept && !capture);
-            const double gameStart = profileFrame ? ProfileNow() : 0;
-            const auto stepsBefore = profileFrame ? game->GetFixedSteps() : 0;
+            const bool profileFrame = measure && (game || online.panel.playing);
+            const auto stepsBefore = profileFrame && game ? game->GetFixedSteps() : 0;
             const bool showWorld = ui.HasWorld();
             if (session) {
                 session->Advance(ui.GetScreen(), accept, showWorld, seconds, input, settings.frameLimit == 30);
@@ -705,8 +706,9 @@ int main(int, char**)
             }();
             double swapWaitMs = 0;
             const auto worldScalePercent = profileScale.value_or(settings.scalePercent);
+            const bool showMinimap = ui.ShowsMinimap() && world.tiles.empty();
             const bool presented = renderer.Render(showWorld ? &world : nullptr, sprites, layout,
-                ui.ShowsMinimap(), static_cast<float>(seconds), profileFrame ? &swapWaitMs : nullptr, worldScalePercent);
+                showMinimap, static_cast<float>(seconds), profileFrame ? &swapWaitMs : nullptr, worldScalePercent);
             const double submitted = ProfileNow();
             const bool playing = ui.PlaysGame();
             if (presented) {
@@ -740,9 +742,19 @@ int main(int, char**)
             }
             if (presented && profileFrame && playing) {
                 const double renderCpuMs = std::max(0.0, (submitted - renderStart) * 1000 - swapWaitMs);
-                profiler.EndFrame(gameMs, renderCpuMs, swapWaitMs, game->GetFixedSteps() - stepsBefore,
+                OnlineFrameSample onlineFrame;
+                std::size_t fixedSteps = game ? game->GetFixedSteps() - stepsBefore : 0;
+                if (online.panel.playing) {
+                    const bool host = sessions.GetRole() == StageFive::SessionRole::Host;
+                    onlineFrame = {world.mode, world.tick, host, online.LastReceipt()};
+                    // A guest only applies snapshots. A tick gap is not a local physics step count.
+                    if (host && world.tick >= tickBefore) {
+                        fixedSteps = world.tick - tickBefore;
+                    }
+                }
+                profiler.EndFrame(gameMs, renderCpuMs, swapWaitMs, fixedSteps,
                     frameCapture.measurements, worldScalePercent == 60 ? "play_60" :
-                        (worldScalePercent == 100 ? "play_100" : "play_80"));
+                        (worldScalePercent == 100 ? "play_100" : "play_80"), onlineFrame);
             } else {
                 profiler.ResetFrame();
             }
@@ -750,7 +762,7 @@ int main(int, char**)
             if (presented && needsFrameLog) {
                 SDL_Log("STAGE10 frame screen=%d world=%d minimap=%d sprites=%zu fixed=%zu "
                     "canvas=%.0fx%.0f:%.1f,%.1f,%.1f,%.1f player=%.4f,%.4f,%.4f safe=%.1f,%.1f,%.1f,%.1f",
-                    static_cast<int>(ui.GetScreen()), ui.HasWorld(), ui.ShowsMinimap(), sprites.size(),
+                    static_cast<int>(ui.GetScreen()), ui.HasWorld(), showMinimap, sprites.size(),
                     game ? game->GetFixedSteps() : std::size_t{0},
                     layout.surfaceSize.x, layout.surfaceSize.y, layout.ui.origin.x, layout.ui.origin.y,
                     layout.ui.size.x, layout.ui.size.y, player.x, player.y, player.z,

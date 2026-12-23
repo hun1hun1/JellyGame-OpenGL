@@ -11,6 +11,7 @@ struct OnlinePanel {
         bool selected = false;
     };
     bool active = false, playing = false, loading = false;
+    bool showClassicGoal = true;
     std::string action, title, detail, notice, hud;
     std::vector<Button> buttons;
 };

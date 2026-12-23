@@ -41,6 +41,7 @@ enum class ProfilePhase {
     RenderComposite,
     RenderSprites,
     RenderSubmit,
+    OnlineUpdate,
     Count
 };
 
@@ -51,7 +52,7 @@ inline constexpr const char* profileNames[]{
     "optimize_broad_phase", "graphics_device", "create_shader", "create_pipeline", "read_visual_mesh",
     "read_texture", "upload_prepare", "upload_submit", "physics_prepare", "physics_step", "physics_contacts",
     "game_map", "ui_prepare", "render_prepare", "render_shadow", "render_world",
-    "render_minimap", "render_composite", "render_sprites", "render_submit"
+    "render_minimap", "render_composite", "render_sprites", "render_submit", "online_update"
 };
 static_assert(sizeof(profileNames) / sizeof(profileNames[0]) == static_cast<std::size_t>(ProfilePhase::Count));
 

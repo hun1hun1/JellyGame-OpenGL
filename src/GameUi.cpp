@@ -429,15 +429,17 @@ public:
             DrawNumbers(sprites, std::to_string(status.score), {0.5f, 0.899f}, 0.6f);
         }
         anchorNewSprites(HudAnchor::Top);
-        const auto color = std::to_string(static_cast<int>(status.targetType));
-        DrawLayer(sprites, "goal-" + color + "-" + std::to_string(status.targetLevel));
-        const auto linear = glm::pow(glm::vec3(status.systemColor) / 255.0f, glm::vec3(2.2f));
-        DrawLayer(sprites, "hud-current", {}, 1, glm::vec4(linear, 1));
-        DrawLayer(sprites, "current-level-" + std::to_string(status.level));
-        if (goalReached) {
-            DrawLayer(sprites, "hud-check");
+        if (!online || !online->active || online->showClassicGoal) {
+            const auto color = std::to_string(static_cast<int>(status.targetType));
+            DrawLayer(sprites, "goal-" + color + "-" + std::to_string(status.targetLevel));
+            const auto linear = glm::pow(glm::vec3(status.systemColor) / 255.0f, glm::vec3(2.2f));
+            DrawLayer(sprites, "hud-current", {}, 1, glm::vec4(linear, 1));
+            DrawLayer(sprites, "current-level-" + std::to_string(status.level));
+            if (goalReached) {
+                DrawLayer(sprites, "hud-check");
+            }
+            anchorNewSprites(HudAnchor::TopLeft);
         }
-        anchorNewSprites(HudAnchor::TopLeft);
         if (online && online->active) {
             Button(sprites, "LEAVE", leaveButton, false);
         } else {

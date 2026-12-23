@@ -2,6 +2,7 @@
 
 #include "MobileGraphics.h"
 #include "PlatformFrame.h"
+#include "ScreenFlow.h"
 #include "UiDrawData.h"
 
 #include <glm/common.hpp>
@@ -45,6 +46,24 @@ struct ScreenLayout {
         const auto centered = CenteredPanelViewport();
         const auto size = glm::min(centered.size, ui.size);
         return {centered.origin + (centered.size - size) * 0.5f, size};
+    }
+
+    CanvasViewport ViewportFor(StageFive::Screen screen) const
+    {
+        using StageFive::Screen;
+        switch (screen) {
+        case Screen::Game:
+        case Screen::GameLoading:
+            return ui;
+        case Screen::Settings:
+        case Screen::GameAudio:
+        case Screen::Help:
+        case Screen::Result:
+        case Screen::GameMenu:
+            return CenteredGamePanelViewport();
+        default:
+            return CenteredPanelViewport();
+        }
     }
 
     float WorldAspect() const
