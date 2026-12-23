@@ -27,6 +27,21 @@ test('multiplayer joins by frame and counts each accepted snapshot only once', (
     assert.equal(direct.batched, 1);
     assert.equal(relay.arrivalP95, null);
     assert.equal(relay.queueP95, 1);
+    assert.equal(direct.routeChange, null);
+    assert.deepEqual(relay.routeChange, {from:'direct', to:'relay', frame:6, snapshots:1, arrivalGapMs:100});
+});
+test('route changes require a continuous guest log and adjacent receipts to measure a gap', () => {
+    const last = '2,1,classic,guest,direct,9,4,250,3\n';
+    const first = '3,1,classic,guest,relay,12,5,350.453,2';
+    const change = row => analyzeOnline(frameLog, onlineHeader + last + row).at(-1).routeChange;
+    assert.equal(change(first).arrivalGapMs, 100.453);
+    assert.equal(change(first.replace('3,1,', '4,1,')), null);
+    assert.equal(change(first.replace('3,1,', '3,2,')), null);
+    assert.equal(change(first.replace('classic', 'survival')), null);
+    assert.equal(change(first.replace(',5,', ',1,')), null);
+    assert.equal(change(first.replace('350.453', '240')).arrivalGapMs, null);
+    assert.deepEqual(change(first.replace(',5,', ',7,')),
+        {from:'direct', to:'relay', frame:3, snapshots:3, arrivalGapMs:null});
 });
 test('online analysis separates sessions, render scales and missing frames', () => {
     const online = onlineHeader + [1,2,3,5].map(n =>

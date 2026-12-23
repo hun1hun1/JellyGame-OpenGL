@@ -4,6 +4,8 @@
 #include "OnlineMatch.h"
 
 namespace StageFive {
+OnlineHud MakeOnlineHud(const WorldView& world);
+
 class OnlineGame {
 public:
     OnlineGame(ClientSessionController& sessions, StageAsset::ContentSource content);

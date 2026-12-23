@@ -144,6 +144,7 @@ void OnlineMatch::FallBack(const std::string& id, TimePoint now, const std::stri
         return;
     }
     if (!IsHost()) {
+        sessions.ResetGuestPresentation();
         token.clear();
         offered = 0;
         transport.CloseDirect();
@@ -257,6 +258,9 @@ void OnlineMatch::Command(const Json& data, TimePoint now, TimePoint received)
         if (path == Route::Direct && route.ObserveLateDirect(version)) {
             RequestRelay(id, "late_commit");
         } else if (route.Commit(path, version, now)) {
+            if (!IsHost()) {
+                sessions.ResetGuestPresentation();
+            }
             if (path == Route::Relay) {
                 if (IsHost()) {
                     transport.Close(previous);
@@ -432,12 +436,18 @@ void OnlineMatch::SendInput(TimePoint now, const StageTwo::Input& input)
         SendServer(message);
     } else if (!transport.Send(route.DirectSocket(), message.dump())) {
         FallBack(localId, now, "send_failed");
+    } else if (recovery.DirectInputStalled(sessions.GetWorldView().player.lastSequence, lastReceipt.count, now)) {
+        // Downstream snapshots can keep arriving while none of our inputs reach the host.
+        FallBack(localId, now, "input_timeout");
     }
 }
 
 void OnlineMatch::Update(TimePoint now, const StageTwo::Input& input, bool assetsReady,
     const StageTwo::EventSink& report)
 {
+    if (!IsHost()) {
+        sessions.UpdateGuestPresentation(now);
+    }
     for (auto it = unauthenticated.begin(); it != unauthenticated.end();) {
         if (now >= it->second) {
             transport.Close(it->first);

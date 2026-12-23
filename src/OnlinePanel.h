@@ -4,6 +4,11 @@
 #include <vector>
 
 namespace StageFive {
+struct OnlineHud {
+    bool showClassicGoal = false, showMinimap = false;
+    std::string heading, objective, stats, rank;
+};
+
 // UI writes one released button. The game thread owns the displayed state.
 struct OnlinePanel {
     struct Button {
@@ -11,8 +16,8 @@ struct OnlinePanel {
         bool selected = false;
     };
     bool active = false, playing = false, loading = false;
-    bool showClassicGoal = true;
-    std::string action, title, detail, notice, hud;
+    OnlineHud hud;
+    std::string action, title, detail, notice;
     std::vector<Button> buttons;
 };
 }

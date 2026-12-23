@@ -1,6 +1,9 @@
 #include "OpenGlWorldRenderer.h"
 
 #include "OpenGlWorldShaders.h"
+#include "MinimapPlacement.h"
+#include "ModeShaders.h"
+#include "PlatformFrame.h"
 #include "UnitySpace.h"
 #include "WorldView.h"
 
@@ -123,6 +126,14 @@ public:
     void Set(const char* name, glm::vec4 value)
     {
         glUniform4fv(Location(name), 1, glm::value_ptr(value));
+    }
+
+    void SetDiscs(const StageFive::SurvivalLighting& lighting)
+    {
+        const auto count = static_cast<GLsizei>(lighting.tile.y);
+        if (count > 0) {
+            glUniform4fv(Location("survivalDiscs[0]"), count, glm::value_ptr(lighting.discs.front()));
+        }
     }
 
     void Set(const char* name, const glm::mat3& value)
@@ -467,6 +478,7 @@ struct Call {
     int layer;
     bool cast, receive;
     std::optional<glm::vec3> tint;
+    float tileFlash = -1;
 };
 
 bool Visible(const MeshBuffer& mesh, const glm::mat4& transform, float padding)
@@ -493,8 +505,9 @@ public:
     State(const fs::path& root, const Json& visual, IWICImagingFactory* images)
         : settings(visual), map(visual.at("minimap")), post(visual.value("post", Json::object())), catalog(root, images), images(images),
           world(std::string("#version 330 core\n") + noiseGlsl + worldVertex,
-              std::string("#version 330 core\n") + noiseGlsl + worldFragment),
-          sky(screenVertex, skyFragment), bloom(screenVertex, bloomFragment), compose(screenVertex, composeFragment),
+              std::string("#version 330 core\n") + noiseGlsl + survivalUniforms + survivalGlsl + paintGlsl + worldFragment),
+          sky(screenVertex, std::string("#version 330 core\n") + survivalGlsl + skyFragment),
+          bloom(screenVertex, bloomFragment), compose(screenVertex, composeFragment),
           lightDirection(glm::normalize(WorldVector(settings.at("lightDirection")))),
           lightColor(glm::vec3(Color(settings.at("lightColor"))) * settings.at("lightIntensity").get<float>()),
           ambientSky(Color(settings.at("ambientSky"))), ambientGround(Color(settings.at("ambientGround")))
@@ -577,19 +590,18 @@ public:
         Camera mainCamera{frame.view, frame.projection, frame.camera,
             glm::normalize(glm::vec3(glm::inverse(frame.view)[2]) * -1.0f), LinearColor(Color(settings.at("clearColor"))),
             settings.at("cameraMask"), settings.at("clearFlags"), settings.at("perspectiveFov"), frame.orthographic};
-        if (frame.survival) {
-            mainCamera.clear = LinearColor(StageFive::TileVisual::milkColor);
-            mainCamera.clearFlags = 2;
-        }
         const auto calls = MakeCalls(items, frame);
-        RenderShadows(calls, mainCamera, frame);
+        if (!frame.survival) {
+            RenderShadows(calls, mainCamera, frame);
+        }
         RenderCamera(main, mainCamera, calls, frame);
         if (!frame.survival) {
             RenderShadows(calls, miniCamera, frame);
             RenderCamera(minimap, miniCamera, calls, frame);
         }
-        const auto glow = RenderBloom();
-        Composite(main, width, height, !frame.comparison && !frame.hideMinimap && !frame.survival, frame.previewLens, true, glow);
+        const auto glow = frame.survival ? 0 : RenderBloom();
+        Composite(main, width, height, !frame.comparison && !frame.hideMinimap && !frame.survival,
+            frame.previewLens, !frame.survival, glow, frame.fitMinimapToUi);
     }
 
     void CaptureMinimap(const fs::path& path)
@@ -641,26 +653,11 @@ private:
             glm::vec3(0, 1, 0)));
     }
 
-    glm::mat4 ArrowTransform(const Frame& frame) const
-    {
-        const auto initial = UnitySpace::ConvertRotation(StageAsset::Rotation(map.at("arrowRotation")));
-        auto rotation = frame.rotation;
-        if (map.at("arrowOnlyYaw")) {
-            const auto axis = rotation * glm::vec3(0, 0, -1);
-            const float yaw = std::atan2(-axis.x, -axis.z);
-            const auto oldAxis = initial * glm::vec3(0, 0, -1);
-            const float oldYaw = std::atan2(-oldAxis.x, -oldAxis.z);
-            rotation = glm::angleAxis(yaw - oldYaw, glm::vec3(0, 1, 0)) * initial;
-        }
-        return UnitySpace::MakeTransform(frame.player + WorldVector(map.at("arrowOffset")), rotation, glm::vec3(1)) *
-            glm::mat4_cast(glm::inverse(initial)) * glm::translate(glm::mat4(1), -WorldVector(map.at("arrowOrigin")));
-    }
-
     std::vector<Call> MakeCalls(const std::vector<Item>& items, const Frame& frame)
     {
         std::vector<Call> calls;
         calls.reserve(items.size() + icons.size());
-        const auto arrow = ArrowTransform(frame);
+        const auto arrow = StageFive::MinimapArrowTransform(map, frame.player, frame.rotation);
         for (const auto& item : items) {
             const auto& data = *item.source;
             auto model = item.model;
@@ -671,7 +668,7 @@ private:
             const auto& materials = data.at("materials");
             for (std::size_t slot = 0; slot < std::min(item.mesh->submeshes.size(), materials.size()); ++slot) {
                 calls.push_back({item.mesh, &catalog.GetSurface(materials.at(slot)), model, center, slot, data.at("layer"),
-                    data.at("castShadows"), data.at("receiveShadows"), item.tint});
+                    data.at("castShadows"), data.at("receiveShadows"), item.tint, item.tileFlash});
             }
         }
         if (frame.survival) {
@@ -703,6 +700,7 @@ private:
             world.Set(projections[cascade], lightProjections[cascade]);
         }
         world.Set("shadowPass", depthOnly);
+        world.Set("survival", frame.survival != nullptr);
         world.Set("cameraPosition", camera.position);
         world.Set("cameraForward", camera.forward);
         world.Set("orthographicCamera", camera.orthographic);
@@ -740,7 +738,7 @@ private:
         BindTexture(6, GL_TEXTURE_CUBE_MAP, hasSky ? skyTexture.handle : 0);
     }
 
-    void DrawCall(const Call& call, const Frame& frame, bool depthOnly)
+    void DrawCall(const Call& call, const Frame& frame, bool depthOnly, bool mapPass = false)
     {
         const auto& surface = *call.surface;
         const bool reversed = UnitySpace::ReversesWinding(call.model);
@@ -760,9 +758,20 @@ private:
         }
         glDepthMask(depthOnly || surface.depthWrite ? GL_TRUE : GL_FALSE);
         world.Set("model", call.model);
-        world.Set("normalMatrix", glm::inverseTranspose(glm::mat3(call.model)));
+        if (frame.survival) {
+            const auto lighting = frame.survival->Lighting(call.center, call.tileFlash,
+                call.tint.value_or(glm::vec3(1)), surface.kind == 1);
+            world.Set("survivalTint", lighting.tint);
+            world.Set("survivalTile", lighting.tile);
+            world.SetDiscs(lighting);
+            world.Set("normalMatrix", glm::mat3(call.model));
+        } else {
+            world.Set("normalMatrix", glm::inverseTranspose(glm::mat3(call.model)));
+        }
         world.Set("handedness", reversed ? -1.0f : 1.0f);
-        world.Set("surfaceKind", surface.kind);
+        const bool painted = frame.paint && call.tint && surface.kind != 1 && !depthOnly;
+        const int paintKind = mapPass ? StageFive::paintMarkerKind : StageFive::paintJellyKind;
+        world.Set("surfaceKind", painted ? paintKind : surface.kind);
         world.Set("displacement", surface.displacement);
         world.Set("swellSpeed", surface.swellSpeed);
         world.Set("hasAlbedo", surface.albedo != 0);
@@ -772,8 +781,7 @@ private:
         world.Set("uvOffset", surface.uvOffset);
         auto base = surface.base, second = surface.second, fresnel = surface.fresnel;
         if (call.tint && !frame.originalColors) {
-            // Painted jellies use the owner's base color but keep their own rim and highlights.
-            base = glm::vec4(Linear(*call.tint), 1);
+            base = glm::vec4(painted && !mapPass ? *call.tint : Linear(*call.tint), 1);
             if (surface.kind == 1) {
                 second = glm::vec4(Linear(glm::mix(*call.tint, glm::vec3(1), settings.value("playerLightness", 0.6f))), 1);
                 fresnel = base;
@@ -884,11 +892,16 @@ private:
         glClearColor(camera.clear.r, camera.clear.g, camera.clear.b, camera.clear.a);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         const auto matrix = camera.projection * camera.view;
-        if (camera.clearFlags == 1 && hasSky) {
+        if (frame.survival || (camera.clearFlags == 1 && hasSky)) {
             glDisable(GL_DEPTH_TEST);
             glDisable(GL_CULL_FACE);
             glDisable(GL_BLEND);
             sky.Use();
+            sky.Set("survival", frame.survival != nullptr);
+            if (frame.survival) {
+                sky.Set("arena", glm::vec4(1.0f / camera.projection[0][0], 1.0f / camera.projection[1][1],
+                    frame.survival->tiles.front().position.y, frame.survival->elapsedMs * 0.001f));
+            }
             sky.Set("skyMap", 6);
             sky.Set("invView", glm::inverse(camera.view));
             sky.Set("multiplier", skyMultiplier);
@@ -931,7 +944,7 @@ private:
                 target.CopyDepth();
                 depthCopied = true;
             }
-            DrawCall(*call, frame, false);
+            DrawCall(*call, frame, false, &target == &minimap);
         }
         glDepthMask(GL_TRUE);
     }
@@ -977,7 +990,8 @@ private:
         return input;
     }
 
-    void Composite(const Target& source, int width, int height, bool showMap, bool previewLens, bool applyPost, GLuint glow)
+    void Composite(const Target& source, int width, int height, bool showMap, bool previewLens, bool applyPost,
+        GLuint glow, bool fitMinimapToUi = false)
     {
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glViewport(0, 0, width, height);
@@ -1018,11 +1032,9 @@ private:
         compose.Set("showMap", showMap);
         if (showMap) {
             const glm::vec2 size(width, height);
-            const auto ratios = size / Vec2(map.at("canvasSize"));
-            const float dpi = std::exp2(glm::mix(std::log2(ratios.x), std::log2(ratios.y), map.at("match").get<float>()));
-            const auto dimensions = Vec2(map.at("dimensions")) * dpi;
-            const auto center = size * Vec2(map.at("anchor")) + Vec2(map.at("position")) * dpi +
-                dimensions * (glm::vec2(0.5f) - Vec2(map.at("pivot")));
+            const CanvasViewport full{{}, size};
+            const auto canvas = fitMinimapToUi ? CanvasViewport::Fit(full) : full;
+            const auto [center, dimensions, dpi] = StageFive::MinimapPlacement::Make(map, canvas.origin, canvas.size);
             const float angle = glm::radians(map.value("uiRotation", 0.0f));
             const auto content = map.contains("contentDimensions") ? Vec2(map.at("contentDimensions")) * dpi : dimensions;
             const auto contentCenter = map.contains("contentCenter") ? Vec2(map.at("contentCenter")) * dpi : glm::vec2(0);

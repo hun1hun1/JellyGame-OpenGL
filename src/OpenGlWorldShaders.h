@@ -66,6 +66,12 @@ void main()
     gl_Position = viewProjection * world;
 })";
 
+inline constexpr auto survivalUniforms = R"(
+#define SURVIVAL_SURFACE
+uniform bool survival;
+uniform vec4 survivalTint, survivalTile, survivalDiscs[32];
+)";
+
 inline constexpr auto worldFragment = R"(
 in vec3 worldPosition, worldNormal;
 in vec4 worldTangent;
@@ -160,11 +166,24 @@ vec3 unpackNormal(vec3 sampleColor, float strength)
 
 void main()
 {
+    if (survival) {
+        color = vec4(survivalSurface(texture(albedoMap, meshUv).rgb, worldPosition, worldNormal,
+            lightDirection, cameraPosition, cameraForward), 1.0);
+        return;
+    }
     vec2 uv = meshUv * uvScale + uvOffset;
     vec4 texel = hasAlbedo ? texture(albedoMap, uv) : vec4(1.0);
     vec4 surface = texel * baseColor;
     if (alphaClip && surface.a < cutoff) discard;
     if (shadowPass) return;
+    if (surfaceKind == paintMarkerKind) {
+        color = vec4(baseColor.rgb, 1.0);
+        return;
+    }
+    if (surfaceKind == paintJellyKind) {
+        color = vec4(paintJelly(baseColor.rgb, texel.rgb, worldNormal, lightDirection, cameraPosition - worldPosition), 1.0);
+        return;
+    }
     vec3 n = normalize(worldNormal);
     if (!gl_FrontFacing) n = -n;
     vec3 viewDirection = orthographicCamera ? -cameraForward : normalize(cameraPosition - worldPosition);
@@ -243,7 +262,7 @@ void main()
     color = vec4(lit, transparentSurface ? surface.a : 1.0);
 })";
 
-inline constexpr auto skyFragment = R"(#version 330 core
+inline constexpr auto skyFragment = R"(
 in vec2 uv;
 out vec4 color;
 uniform samplerCube skyMap;
@@ -251,8 +270,14 @@ uniform mat4 invView;
 uniform vec3 multiplier, eye;
 uniform mat3 skyRotation;
 uniform vec2 skyFov;
+uniform bool survival;
+uniform vec4 arena;
 void main()
 {
+    if (survival) {
+        color = vec4(survivalSky(uv, invView, arena.xy, arena.z, arena.w), 1.0);
+        return;
+    }
     vec3 ray = normalize(mat3(invView) * vec3((uv * 2.0 - 1.0) * skyFov, -1.0));
     color = vec4(texture(skyMap, skyRotation * vec3(ray.x, ray.y, -ray.z)).rgb * multiplier, 1.0);
 })";

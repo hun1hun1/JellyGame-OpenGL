@@ -1,6 +1,7 @@
 #include "ClientSessionController.h"
 
 #include <chrono>
+#include <cmath>
 #include <iostream>
 #include <stdexcept>
 
@@ -36,6 +37,91 @@ void PlayOffline(ClientSessionController& sessions, const ContentSource& content
     sessions.RefreshOfflineView();
     Require(world.tick == 0 && world.player.status.remaining == initial && offline.client.Seed() == 48,
         "Offline restart left stale display data");
+}
+
+void CheckGuestPresentation(ClientSessionController& guest)
+{
+    const std::chrono::steady_clock::time_point start{};
+    WorldSnapshot snapshot;
+    snapshot.matchId = "presentation";
+    snapshot.mode = "classic";
+    snapshot.players.resize(3);
+    snapshot.players[0].id = "local";
+    snapshot.players[1].id = "a";
+    snapshot.players[2].id = "b";
+    snapshot.players[2].position.x = 20;
+    guest.StartGuest(snapshot.matchId, "local");
+    const auto& view = guest.GetWorldView();
+    const auto receive = [&](std::chrono::milliseconds elapsed) {
+        Require(guest.ReceiveSnapshot(snapshot), "Guest presentation fixture rejected");
+        guest.UpdateGuestPresentation(start + elapsed);
+    };
+    const auto checkX = [&](std::size_t index, float expected) {
+        Require(std::abs(view.others.at(index).displayPosition.x - expected) < 0.0001f,
+            "Unexpected remote display coordinate");
+    };
+    receive(0ms);
+    const auto camera = view.camera;
+    snapshot.tick = 3;
+    snapshot.players[0].position.x = 6;
+    snapshot.players[1].position.x = 0.5f;
+    snapshot.players[1].status.score = 100;
+    std::swap(snapshot.players[1], snapshot.players[2]);
+    receive(50ms);
+    checkX(0, 20);
+    checkX(1, 0.17f);
+    Require(view.player.position.x == 6 && view.camera == camera + glm::vec3(6, 0, 0) &&
+        view.others[1].position.x == 0.5f && view.others[1].status.score == 100 &&
+        guest.Snapshot()->players[2].position.x == 0.5f, "Presentation delayed or mutated authoritative state");
+    Require(!guest.ReceiveSnapshot(snapshot), "Duplicate snapshot accepted");
+    guest.UpdateGuestPresentation(start + 66ms);
+    checkX(1, 0.33f);
+    guest.UpdateGuestPresentation(start + 90ms);
+    checkX(1, 0.5f);
+
+    auto& remote = snapshot.players[2];
+    snapshot.tick = 5;
+    remote.position.x = 0.9f;
+    receive(100ms);
+    checkX(1, 0.636f);
+    guest.ResetGuestPresentation();
+    checkX(1, 0.9f);
+    snapshot.tick = 8;
+    remote.position.x = 1.2f;
+    receive(150ms);
+    checkX(1, 1.2f);
+    snapshot.tick = 10;
+    remote.position.x = 40;
+    receive(200ms);
+    checkX(1, 40);
+    snapshot.tick = 13;
+    remote.alive = false;
+    receive(250ms);
+    snapshot.tick = 15;
+    remote.alive = true;
+    remote.position.x = 40.2f;
+    receive(300ms);
+    checkX(1, 40.2f);
+    snapshot.tick = 23;
+    remote.position.x = 40.4f;
+    receive(451ms);
+    checkX(1, 40.4f);
+    snapshot.tick = 24;
+    remote.position.x = 40.5f;
+    Require(guest.ReceiveSnapshot(snapshot), "Batched snapshot rejected");
+    snapshot.tick = 25;
+    remote.position.x = 40.6f;
+    receive(501ms);
+    checkX(1, 40.468f);
+    snapshot.tick = 26;
+    remote.position.x = 40.7f;
+    receive(517ms);
+    checkX(1, 40.532f);
+    snapshot.result.emplace();
+    receive(520ms);
+    checkX(1, 40.7f);
+    Require(view.result.has_value(), "Final snapshot not displayed immediately");
+    guest.StopSession();
 }
 
 void PlayMatch(ClientSessionController& host, ClientSessionController& guest, const ContentSource& content,
@@ -119,6 +205,7 @@ int main(int argc, char** argv)
         const auto scene = content.ReadJson("play.json");
         auto config = ReadConfig(fixtures.ReadJson("protocol.json").at("config"));
         ClientSessionController first(scene), second(scene);
+        CheckGuestPresentation(first);
         PlayOffline(first, content);
         PlayMatch(first, second, content, config, true);
         const auto oldResult = *first.Snapshot();

@@ -36,18 +36,22 @@ void WorldView::ReadSnapshot(const JellyCore::WorldSnapshot& snapshot, const std
         if (state.id == localId) {
             next.player = state;
         } else {
-            next.others.push_back(state);
+            next.others.emplace_back(state);
         }
     }
     if (next.player.id.empty()) {
         throw std::invalid_argument("Missing local player in snapshot");
     }
-    next.camera = next.player.position + UnitySpace::ConvertVector(Vec3(data.at("cameraOffset")));
-    if (!next.tiles.empty()) {
-        // Keep the survival arena in view when the player jumps or falls through a tile.
-        next.camera.y += next.tiles.front().position.y - next.player.position.y;
-    }
+    const auto offset = UnitySpace::ConvertVector(Vec3(data.at("cameraOffset")));
+    next.cameraOffset = offset;
+    next.camera = next.CameraTarget() + offset;
     next.cameraRotation = Rotation(data.at("cameraRotation"));
+    if (!next.tiles.empty()) {
+        // The arena camera looks directly at the floor, independently of the classic scene pitch.
+        next.cameraRotation = UnitySpace::ConvertRotation(glm::quatLookAtRH(glm::normalize(-offset), glm::vec3(0, 1, 0)));
+        const auto& collider = data.at("playerCollider");
+        next.footOffset = 0.5f * collider.at("height").get<float>() - Vec3(collider.at("center")).y;
+    }
     for (const auto& entry : data.at("colorRules")) {
         next.goalColors.at(entry.at("type").get<std::size_t>()) =
             glm::ivec3(glm::round(glm::vec3(Color(entry.at("color"))) * 255.0f));
@@ -58,12 +62,13 @@ void WorldView::ReadSnapshot(const JellyCore::WorldSnapshot& snapshot, const std
         indices.emplace(source.at("id").get<std::string>(), next.jellies.size());
         next.jellies.emplace_back().consumed = true;
     }
+    std::size_t pickupIndex = 0;
     for (const auto& state : snapshot.jellies) {
         if (state.visualTemplate >= 0) {
             data.at("map").at("templates").at(static_cast<std::size_t>(state.visualTemplate));
         }
         auto& jelly = state.visualTemplate < 0 ? next.jellies.at(indices.at(state.id)) : next.jellies.emplace_back();
-        if (state.tint) {
+        if (state.tint && (next.mode != "color_paint" || !state.ownerId.empty())) {
             next.tints[state.id] = glm::vec3(*state.tint) / 255.0f;
         }
         jelly.id = state.id;
@@ -76,6 +81,28 @@ void WorldView::ReadSnapshot(const JellyCore::WorldSnapshot& snapshot, const std
         jelly.walkTime = state.walkTime;
         jelly.walking = state.walking;
         jelly.absorbing = state.absorbing;
+        if (!next.tiles.empty() && state.visualTemplate >= 0) {
+            // Use the existing random template as the web palette index. No extra gameplay RNG draw.
+            static constexpr std::array<glm::ivec3, 6> palette{{
+                {248, 113, 113}, {96, 165, 250}, {52, 211, 153},
+                {251, 191, 36}, {192, 132, 252}, {45, 212, 191}
+            }};
+            if (!state.tint) {
+                next.tints[state.id] = glm::vec3(palette.at(state.visualTemplate)) / 255.0f;
+            }
+            const float phase = static_cast<float>(pickupIndex++);
+            float yaw = 1.1f * phase;
+            if (state.fallenAtMs) {
+                // The host already applied gravity. Only rotate the displayed mesh during the fall.
+                if (next.elapsedMs > state.fallenAtMs) {
+                    yaw += (next.elapsedMs - state.fallenAtMs) * 0.005f;
+                }
+            } else {
+                jelly.position.y += 0.12f * std::sin(next.elapsedMs * 0.003f + phase);
+                next.pickupShadows.emplace_back(state.position.x, state.position.z);
+            }
+            jelly.rotation = glm::angleAxis(yaw, glm::vec3(0, 1, 0));
+        }
     }
     next.bodies = snapshot.bodies;
     next.rotors = snapshot.rotors;
@@ -92,15 +119,104 @@ const std::vector<StageTwo::Jelly>& WorldView::Jellies() const
 glm::mat4 WorldView::JellyModel(const glm::mat4& pose, glm::vec3 start, const glm::mat4& drawModel,
     glm::vec3 meshMin, glm::vec3 meshMax) const
 {
-    auto model = pose * glm::translate(glm::mat4(1), -start) * drawModel;
-    if (mode == "survival") {
-        // A pickup's Y tracks its feet, including during a fall. Project the rotated
-        // mesh bounds onto world Y because the exported bear stands along local Z.
-        const glm::vec3 vertical(model[0].y, model[1].y, model[2].y);
-        const auto bottom = glm::min(vertical * meshMin, vertical * meshMax);
-        model[3].y = pose[3].y - (bottom.x + bottom.y + bottom.z);
+    if (mode != "survival") {
+        return pose * glm::translate(glm::mat4(1), -start) * drawModel;
     }
-    return model;
+    // The exported pickup stands along -Z. Normalize around its feet before adding yaw.
+    const auto center = (meshMin + meshMax) * 0.5f;
+    const float scale = (1.9f * 1.05f) / std::max(0.001f, meshMax.z - meshMin.z);
+    const auto upright = glm::rotate(pose, glm::half_pi<float>(), glm::vec3(1, 0, 0));
+    return glm::translate(glm::scale(upright, glm::vec3(scale)), -glm::vec3(center.x, center.y, meshMax.z));
+}
+
+std::optional<glm::vec3> WorldView::JellyTint(const StageTwo::Jelly& jelly) const
+{
+    const auto found = tints.find(jelly.id);
+    if (found != tints.end()) {
+        return found->second;
+    }
+    // White is a presentation default. It does not count as an owner in the snapshot.
+    if (mode == "color_paint") {
+        return glm::vec3(1);
+    }
+    return std::nullopt;
+}
+
+glm::mat4 MinimapArrowTransform(const Json& map, glm::vec3 position, glm::quat rotation)
+{
+    const auto initial = UnitySpace::ConvertRotation(Rotation(map.at("arrowRotation")));
+    if (map.at("arrowOnlyYaw")) {
+        const auto axis = rotation * glm::vec3(0, 0, -1);
+        const auto oldAxis = initial * glm::vec3(0, 0, -1);
+        const float yaw = std::atan2(-axis.x, -axis.z) - std::atan2(-oldAxis.x, -oldAxis.z);
+        rotation = glm::angleAxis(yaw, glm::vec3(0, 1, 0)) * initial;
+    }
+    const auto origin = UnitySpace::ConvertVector(Vec3(map.at("arrowOrigin")));
+    const auto offset = UnitySpace::ConvertVector(Vec3(map.at("arrowOffset")));
+    return UnitySpace::MakeTransform(position + offset, rotation, glm::vec3(1)) *
+        glm::mat4_cast(glm::inverse(initial)) * glm::translate(glm::mat4(1), -origin);
+}
+
+glm::vec3 WorldView::CameraTarget() const
+{
+    auto target = player.position;
+    if (!tiles.empty()) {
+        if (!player.alive) {
+            for (const auto& other : others) {
+                if (other.alive) {
+                    target = other.displayPosition;
+                    break;
+                }
+            }
+        }
+        target.y = tiles.front().position.y;
+    }
+    return target;
+}
+
+void SurvivalCamera::Update(WorldView& view, double seconds)
+{
+    if (view.tiles.empty()) {
+        target.reset();
+        return;
+    }
+    const auto next = view.CameraTarget();
+    const float weight = 1.0f - std::exp(-9.0f * static_cast<float>(std::max(0.0, seconds)));
+    target = target ? glm::mix(*target, next, weight) : next;
+    view.camera = *target + view.cameraOffset;
+}
+
+SurvivalLighting WorldView::Lighting(glm::vec3 center, float tileFlash, glm::vec3 tint, bool playerMesh) const
+{
+    SurvivalLighting result;
+    result.tint = {tint, playerMesh ? 1.0f : 2.0f};
+    if (tileFlash < 0) {
+        return result;
+    }
+    result.tint.w = 0;
+    const float floor = tiles.front().position.y;
+    std::size_t count = 0;
+    const auto addDisc = [&](glm::vec2 position, float radius) {
+        if (std::abs(position.x - center.x) <= 5 + radius && std::abs(position.y - center.z) <= 5 + radius &&
+            count < result.discs.size()) {
+            result.discs[count++] = {position, 1.0f / radius, 0};
+        }
+    };
+    const auto addPlayer = [&](const JellyCore::PlayerState& state, glm::vec3 position) {
+        const float scale = state.status.modelScale;
+        if (state.alive && position.y - footOffset * scale >= floor - 0.5f) {
+            addDisc({position.x, position.z}, std::max(0.8f, scale * 0.65f));
+        }
+    };
+    addPlayer(player, player.position);
+    for (const auto& other : others) {
+        addPlayer(other, other.displayPosition);
+    }
+    for (const auto& position : pickupShadows) {
+        addDisc(position, 1.0f);
+    }
+    result.tile = {tileFlash, static_cast<float>(count), floor, 0};
+    return result;
 }
 
 float WorldView::CameraSize() const
@@ -169,16 +285,16 @@ std::optional<TileVisual::Instance> TileVisual::Sample(const JellyCore::TileStat
         return std::nullopt;
     }
     auto position = tile.position;
-    std::optional<glm::vec3> tint;
+    float flash = 0;
     if (tile.phase == "blinking") {
         // Use match time so playback and both clients show the same warning before a tile drops.
         const float time = elapsedMs * 0.001f;
         const float pulse = 0.5f + 0.5f * std::sin(time * 24.0f + tile.id * 0.6f);
-        tint = glm::mix(glm::vec3(1), glm::vec3(1, 0.14f, 0.16f), 0.25f + 0.65f * pulse);
+        flash = std::min(0.88f, 0.25f + 0.65f * pulse);
         position.x += 0.14f * std::sin(time * 48.0f + tile.id);
         position.z += 0.14f * std::cos(time * 44.0f + tile.id);
     }
-    return Instance{glm::translate(glm::mat4(1), position) * model, tint};
+    return Instance{glm::translate(glm::mat4(1), position) * model, flash};
 }
 
 SnapshotPlayback::SnapshotPlayback(const Json& recording, const Json& scene)
@@ -206,6 +322,8 @@ void SnapshotPlayback::Restart()
     index = 0;
     elapsed = 0;
     view.ReadSnapshot(frames.front(), localId, scene);
+    camera = {};
+    camera.Update(view, 0);
 }
 
 void SnapshotPlayback::Advance(double seconds)
@@ -220,5 +338,6 @@ void SnapshotPlayback::Advance(double seconds)
         view.ReadSnapshot(frames[next], localId, scene);
         index = next;
     }
+    camera.Update(view, seconds);
 }
 }

@@ -16,7 +16,7 @@ public:
     bool PlaysGame() const { return ui.PlaysGame(); }
     bool AcceptsGameInput() const { return ui.AcceptsGameInput(); }
     bool HitsHudButton(glm::vec2 point) const { return ui.HitsHudButton(point); }
-    bool ShowsMinimap() const { return ui.PlaysGame(); }
+    bool ShowsMinimap() const { return ui.ShowsMinimap(); }
     std::vector<StageTen::Sprite> Draw(const StageTwo::Status& status, glm::vec2 axes, bool jumpDown,
         bool goalReached = false, const glm::mat4& viewProjection = glm::mat4(1), const glm::vec3& player = {}) const;
 

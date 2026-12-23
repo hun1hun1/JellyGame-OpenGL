@@ -124,6 +124,31 @@ void Recovery()
     Check(recovery.Prepare(frame, now + 200ms) && !frame.jumpPressed, "Acknowledged jump repeated");
 }
 
+void DirectInputProgress()
+{
+    InputRecovery recovery;
+    const TimePoint now{};
+    // Reproduce the S22 guest receiving 20 Hz snapshots with the same input acknowledgement.
+    for (Counter i = 0; i < 20; ++i) {
+        Check(!recovery.DirectInputStalled(356, 235 + i, now + i * 50ms), "Premature relay request");
+    }
+    Check(!recovery.DirectInputStalled(356, 254, now + 1s), "Repeated frame counted as a new receipt");
+    Check(recovery.DirectInputStalled(356, 255, now + 1020ms), "Unacknowledged direct stream undetected");
+    Check(!recovery.DirectInputStalled(406, 256, now + 1050ms), "Acknowledgement did not clear stall");
+    for (Counter i = 1; i <= 25; ++i) {
+        Check(!recovery.DirectInputStalled(406, 256, now + 1050ms + i * 50ms), "Silent path counted as progress");
+    }
+    Check(!recovery.DirectInputStalled(406, 257, now + 2350ms), "Snapshot gap triggered relay");
+    for (Counter i = 1; i <= 19; ++i) {
+        Check(!recovery.DirectInputStalled(406, 257 + i, now + 2350ms + i * 50ms), "Timer was not reset");
+    }
+    Check(!recovery.DirectInputStalled(406, 282, now + 3600ms), "Input pause triggered relay");
+    for (Counter i = 1; i <= 40; ++i) {
+        Check(!recovery.DirectInputStalled(406 + i / 5, 282 + i, now + 3600ms + i * 50ms),
+            "Progressing input stream triggered relay");
+    }
+}
+
 void Sockets()
 {
     RoomTransport host("127.0.0.1:5000"), guest("127.0.0.1:5000");
@@ -184,6 +209,7 @@ int main()
         Backlog();
         Chunks();
         Recovery();
+        DirectInputProgress();
         Sockets();
         return 0;
     } catch (const std::exception& error) {

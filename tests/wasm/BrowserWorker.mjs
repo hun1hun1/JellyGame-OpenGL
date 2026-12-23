@@ -9,7 +9,8 @@ async function read(path) {
 }
 
 try {
-    const report = await verify(loadJellyCore, read, (phase, index) => postMessage({ phase, index }));
+    const progress = (phase, index) => postMessage({ phase, index });
+    const report = await verify(loadJellyCore, read, progress, self.location.search === '?host-reads');
     postMessage({ report });
 } catch (error) {
     postMessage({ error: String(error), stack: error.stack });

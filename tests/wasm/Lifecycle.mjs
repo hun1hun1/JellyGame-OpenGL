@@ -105,12 +105,20 @@ function testRecovery(core, files, sample) {
         expectError(() => game.initialize({ ...sample, config: { ...sample.config, limitSeconds: true } }), -3);
         expectError(() => game.initialize({ ...sample, participants: [sample.participants[0], sample.participants[0]] }), -3);
         game.initialize(sample);
+        expectError(() => game.readSnapshot(), -2);
+        expectError(() => game.readEvents(), -2);
+        expectError(() => game.isEnded(), -2);
         expectError(() => game.initialize(sample), -2);
         expectError(() => game.submit('p1', sample.inputs[0]), -2);
         game.reset();
         expectError(() => game.readFrame(), -2);
+        expectError(() => game.readSnapshot(), -2);
+        expectError(() => game.readEvents(), -2);
+        expectError(() => game.isEnded(), -2);
         game.initialize(sample);
         game.start();
+        check(!game.isEnded() && game.readSnapshot().tick === 0, 'Unexpected initial state');
+        check(game.readFrame().events.length > 0 && game.readEvents().length === 0, 'Frame did not drain events');
         expectError(() => game.start(), -2);
         expectError(() => game.putAsset(path, files.get(path)), -2);
         expectError(() => game.submit('p1', { ...sample.inputs[0], moveX: 2 }), -3);
@@ -121,13 +129,17 @@ function testRecovery(core, files, sample) {
         game.reset();
         game.initialize(sample);
         game.start();
-        const state = game.readFrame().snapshot;
+        const state = game.readSnapshot();
+        check(game.readEvents().length > 0 && game.readFrame().events.length === 0, 'Event queue not shared');
         check(state.tick === 0 && state.players.every(p => !p.lastJumpId && !p.lastSequence), 'Reset retained input');
     } finally {
         game.dispose();
     }
     game.dispose();
     expectError(() => game.step(), -1);
+    expectError(() => game.readSnapshot(), -1);
+    expectError(() => game.readEvents(), -1);
+    expectError(() => game.isEnded(), -1);
 }
 
 function testHost(core, files, sample) {
@@ -196,8 +208,11 @@ function testHost(core, files, sample) {
         game.start();
         check(players().length === 2 && game.submit('p2', second), 'Rematch retained previous roster or input');
         game.step();
-        check(game.removePlayer('p2'), 'Survival departure');
-        const end = game.readFrame().snapshot;
+        game.readEvents();
+        check(!game.isEnded() && game.removePlayer('p2') && game.isEnded(), 'Survival departure');
+        const end = game.readSnapshot();
+        // A departure can end a match with no game_event. The result lives in the snapshot.
+        check(game.readEvents().length === 0, 'Unexpected event after departure');
         check(end.tick === 1 && end.result.reason === 'last_survivor' && end.result.winnerId === 'p1',
             'Departure must finish survival without another step');
         expectError(() => game.step(), -2);
@@ -206,6 +221,65 @@ function testHost(core, files, sample) {
         game.dispose();
         expectError(() => game.expireMovement('p1'), -1);
         expectError(() => game.removePlayer('p1'), -1);
+    }
+}
+
+// Run both readers on identical worlds. Compare JSON outside the timed sections.
+function compareHostReads(core, files, sample, seconds) {
+    check(core.supportsSplitRead, 'Missing split read API');
+    const config = { ...sample.config, limitSeconds: seconds };
+    const participants = ['p1', 'p2', 'p3', 'p4'].map(id => ({ id, name: id }));
+    const ticks = Math.round(seconds / config.fixedSeconds);
+    const stats = { mode: config.mode, ticks, frames: 0, snapshots: 0, events: 0, frameMs: 0, splitMs: 0 };
+    let tick = 0, nextPublish = 0;
+    const games = [];
+    try {
+        for (let i = 0; i < 2; ++i) {
+            const game = core.createHost(() => tick * config.fixedSeconds * 1000);
+            games.push(game);
+            upload(game, files);
+            game.initialize({ config, participants });
+            game.start();
+        }
+        const [legacy, split] = games;
+        for (; tick <= ticks; ++tick) {
+            if (tick) {
+                for (const { id } of participants) {
+                    const input = { ...sample.inputs[0], sequence: tick, moveX: id === 'p1' ? 1 : -1,
+                        jumpPressed: tick === 1 };
+                    check(legacy.submit(id, input) && split.submit(id, input), 'Host input rejected');
+                }
+                check(legacy.step() === 1 && split.step() === 1, 'Host step failed');
+            }
+            const start = now();
+            const frame = legacy.readFrame();
+            const middle = now();
+            const elapsed = Math.round(tick * config.fixedSeconds * 1000);
+            const ended = split.isEnded();
+            const snapshot = elapsed >= nextPublish || ended ? split.readSnapshot() : null;
+            const events = split.readEvents();
+            stats.splitMs += now() - middle;
+            stats.frameMs += middle - start;
+            ++stats.frames;
+            stats.events += events.length;
+            check(frame.snapshot.tick === tick && ended === Boolean(frame.snapshot.result), 'Host end mismatch');
+            check(JSON.stringify(events) === JSON.stringify(frame.events), 'Events differ at tick ' + tick);
+            // At 50 Hz the first tick on or after each 50 ms deadline is 0, 3, 5, 8, ...
+            const due = tick % 5 === 0 || tick % 5 === 3 || ended;
+            check(Boolean(snapshot) === due, 'Unexpected publish tick ' + tick);
+            if (snapshot) {
+                check(JSON.stringify(snapshot) === JSON.stringify(frame.snapshot), 'Snapshot differs at tick ' + tick);
+                nextPublish += 50;
+                ++stats.snapshots;
+            }
+            if (ended) {
+                check(tick === ticks && stats.snapshots === 20 * seconds + 1, 'Wrong host end boundary');
+                return stats;
+            }
+        }
+        throw new Error('Host did not finish');
+    } finally {
+        for (const game of games) game.dispose();
     }
 }
 
@@ -233,7 +307,7 @@ function testGrowth(core, files, sample) {
     }
 }
 
-export async function verify(loadCore, read, progress = () => {}) {
+export async function verify(loadCore, read, progress = () => {}, longHostReplay = false) {
     const text = async path => new TextDecoder().decode(await read(path));
     const start = now();
     const core = await loadCore();
@@ -256,7 +330,8 @@ export async function verify(loadCore, read, progress = () => {}) {
         check(run.frames === reference.length, 'Recreated frame count changed');
         report.runs.push({ ...run, afterDisposeBytes: core.memory().allocatedBytes });
     }
-    for (const mode of ['classic', 'eat_battle', 'survival', 'color_paint']) {
+    const modes = ['classic', 'eat_battle', 'survival', 'color_paint'];
+    for (const mode of modes) {
         await progress(mode);
         const config = { ...pair.config, mode, rulesVersion: mode + '-1' };
         const run = replay(core, files, { ...pair, config }, 1);
@@ -264,6 +339,12 @@ export async function verify(loadCore, read, progress = () => {}) {
     }
     await progress('growth');
     report.growth = testGrowth(core, files, pair);
+    await progress('splitRead');
+    report.splitRead = modes.map(mode => {
+        const config = { ...pair.config, mode, rulesVersion: mode + '-1' };
+        const seconds = longHostReplay && mode === 'classic' ? 150 : 1;
+        return compareHostReads(core, files, { ...pair, config }, seconds);
+    });
     report.final = core.memory();
     return report;
 }

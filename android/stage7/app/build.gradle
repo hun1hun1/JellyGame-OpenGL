@@ -109,7 +109,9 @@ def glslc = androidComponents.sdkComponents.ndkDirectory.map { ndkDir ->
 tasks.register('prepareStage7Assets') {
     def shaderDir = file('src/main/shaders')
     def shaderFiles = fileTree(shaderDir) { include '*.vert', '*.frag' }
+    def sharedShaderDir = new File(repoDir, 'src')
     inputs.files(shaderFiles)
+    inputs.files(new File(sharedShaderDir, 'Survival.glsl'), new File(sharedShaderDir, 'Paint.glsl'))
     inputs.file(glslc)
     inputs.property('s8VulkanTrial', s8VulkanTrial)
     inputs.dir(contentDir)
@@ -152,7 +154,7 @@ tasks.register('prepareStage7Assets') {
         def shaderOutput = new File(outputDir, 'shaders')
         shaderOutput.mkdirs()
         shaderFiles.each { source ->
-            def command = [glslc.get().absolutePath, source.absolutePath, '-o',
+            def command = [glslc.get().absolutePath, '-I', sharedShaderDir.absolutePath, source.absolutePath, '-o',
                 new File(shaderOutput, "${source.name}.spv").absolutePath]
             if (s8VulkanTrial) {
                 command.add('--target-env=vulkan1.0')

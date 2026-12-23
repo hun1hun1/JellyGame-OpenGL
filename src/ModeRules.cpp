@@ -453,6 +453,31 @@ void ModeRules::WriteSnapshot(WorldSnapshot& snapshot) const
     }
 }
 
+bool RanksAhead(const std::string& mode, const PlayerState& a, const PlayerState& b)
+{
+    // The host's stable sort starts in player ID order. A client's local player
+    // is separate from the roster, so resolve exact ties explicitly on both sides.
+    if (mode == "color_paint") {
+        if (a.paintCount != b.paintCount) {
+            return a.paintCount > b.paintCount;
+        }
+        const auto left = Fold(a.name), right = Fold(b.name);
+        return left == right ? a.id < b.id : left < right;
+    }
+    if (mode == "survival" && a.alive != b.alive) {
+        return a.alive;
+    }
+    if (mode == "eat_battle" && a.kills != b.kills) {
+        return a.kills > b.kills;
+    }
+    if (mode == "classic" && a.clearRank != b.clearRank) {
+        return b.clearRank == 0 || (a.clearRank && a.clearRank < b.clearRank);
+    }
+    const auto left = std::tie(a.status.level, a.status.score);
+    const auto right = std::tie(b.status.level, b.status.score);
+    return left == right ? a.id < b.id : left > right;
+}
+
 MatchResult ModeRules::Result(Counter tick) const
 {
     MatchResult result{config.matchId, reason.empty() ? "aborted" : reason, tick};
@@ -464,19 +489,7 @@ MatchResult ModeRules::Result(Counter tick) const
         order.push_back(&p);
     }
     std::stable_sort(order.begin(), order.end(), [&](const auto* a, const auto* b) {
-        if (config.mode == "color_paint") {
-            return a->paintCount == b->paintCount ? Fold(a->name) < Fold(b->name) : a->paintCount > b->paintCount;
-        }
-        if (config.mode == "survival" && a->alive != b->alive) {
-            return a->alive;
-        }
-        if (config.mode == "eat_battle" && a->kills != b->kills) {
-            return a->kills > b->kills;
-        }
-        if (config.mode == "classic" && a->clearRank != b->clearRank) {
-            return b->clearRank == 0 || (a->clearRank && a->clearRank < b->clearRank);
-        }
-        return std::tie(a->status.level, a->status.score) > std::tie(b->status.level, b->status.score);
+        return RanksAhead(config.mode, *a, *b);
     });
     for (const auto* player : order) {
         result.standings.push_back({player->id, player->status.score, int(result.standings.size()) + 1});

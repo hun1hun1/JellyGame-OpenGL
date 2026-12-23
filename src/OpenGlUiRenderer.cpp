@@ -87,6 +87,11 @@ bool Presentation::HasWorld() const
     return state->ui.HasWorld();
 }
 
+bool Presentation::ShowsMinimap() const
+{
+    return state->ui.ShowsMinimap();
+}
+
 bool Presentation::AcceptsGameInput() const
 {
     return state->ui.AcceptsGameInput();
@@ -143,8 +148,24 @@ void Presentation::Draw(const SampleProgram& program, const StageTwo::Status& st
         glClearColor(0, 0, 0, 1);
         glClear(GL_COLOR_BUFFER_BIT);
     }
+    bool displayColors = false;
     for (const auto& sprite : state->ui.Draw(status, goalReached, viewProjection, player, scale)) {
+        // The shared HUD defines solid fills and glyphs in display RGB, as in
+        // the mobile UNORM composite. Artwork textures are sampled in linear RGB.
+        const bool hudColor = sprite.hudAnchor != StageTen::HudAnchor::None &&
+            (sprite.file.empty() || sprite.primitive == StageTen::Primitive::Glyph);
+        if (displayColors != hudColor) {
+            displayColors = hudColor;
+            if (displayColors) {
+                glDisable(GL_FRAMEBUFFER_SRGB);
+            } else {
+                glEnable(GL_FRAMEBUFFER_SRGB);
+            }
+        }
         state->DrawSprite(program, projection, sprite);
+    }
+    if (displayColors) {
+        glEnable(GL_FRAMEBUFFER_SRGB);
     }
 }
 

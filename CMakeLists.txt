@@ -32,6 +32,16 @@ if(JELLYGAME_BUILD_CLIENT)
     add_executable(JellyGameOpenGL src/main.cpp src/UnitySamplePreview.cpp src/WindowsGameClient.cpp
         src/GlfwPlayPlatform.cpp src/GameScenarioChecks.cpp src/WorldScenarioChecks.cpp
         src/OpenGlWorldRenderer.cpp src/OpenGlUiRenderer.cpp)
+    # Embed the same mode lighting sources that glslc includes in the Android shaders.
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/Survival.glsl src/Paint.glsl)
+    file(READ src/Survival.glsl survivalShader)
+    file(READ src/Paint.glsl paintShader)
+    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ModeShaders.h"
+        CONTENT [=[#pragma once
+inline constexpr auto survivalGlsl = R"glsl(@survivalShader@)glsl";
+inline constexpr auto paintGlsl = R"glsl(@paintShader@)glsl";
+]=] @ONLY)
+    target_include_directories(JellyGameOpenGL PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
     target_compile_features(JellyGameOpenGL PRIVATE cxx_std_17)
     target_compile_definitions(JellyGameOpenGL PRIVATE GLFW_INCLUDE_NONE)
     if(MINGW)

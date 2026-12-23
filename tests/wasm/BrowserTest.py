@@ -1,5 +1,6 @@
 """Run the packaged WASM replay in an isolated, headless Firefox profile."""
 
+import argparse
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -32,17 +33,19 @@ class Handler(SimpleHTTPRequestHandler):
         finished.set()
 
 
-def run(firefox):
+def run(firefox, long_host_replay=False):
     handler = partial(Handler, directory=str(Path(__file__).resolve().parent))
     with tempfile.TemporaryDirectory(prefix='jelly-wasm-') as profile, \
             ThreadingHTTPServer(('127.0.0.1', 0), handler) as server:
         url = 'http://127.0.0.1:%s/?test' % server.server_port
+        if long_host_replay:
+            url += '&host-reads'
         server.timeout = 0.25
         # Keep stdout machine-readable even when Firefox logs graphics diagnostics.
         process = subprocess.Popen([firefox, '-headless', '-no-remote', '-profile', profile, url],
                                    stdout=sys.stderr)
         try:
-            deadline = time.monotonic() + 150
+            deadline = time.monotonic() + (360 if long_host_replay else 150)
             while not finished.is_set():
                 if process.poll() is not None or time.monotonic() >= deadline:
                     raise RuntimeError('Firefox exited or timed out before reporting results')
@@ -61,4 +64,8 @@ def run(firefox):
 
 
 if __name__ == '__main__':
-    run(sys.argv[1] if len(sys.argv) > 1 else 'firefox')
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('firefox', nargs='?', default='firefox')
+    parser.add_argument('--host-reads', action='store_true', help='Compare both readers for a 150-second match')
+    args = parser.parse_args()
+    run(args.firefox, args.host_reads)

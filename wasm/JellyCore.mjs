@@ -9,8 +9,11 @@ export async function loadJellyCore(options = {}) {
     if (module._JellyApiVersion() !== 1) throw new Error('Unsupported JellyGame WASM ABI');
     const supportsHostControls = typeof module._JellyExpireMovement === 'function' &&
         typeof module._JellyRemovePlayer === 'function';
+    const supportsSplitRead = typeof module._JellyReadSnapshot === 'function' &&
+        typeof module._JellyReadEvents === 'function' && typeof module._JellyIsEnded === 'function';
     return {
         supportsHostControls,
+        supportsSplitRead,
         create() { return new Game(module); },
         createHost(nowMs = () => performance.now()) {
             if (!supportsHostControls) throw new Error('WASM host controls unavailable');
@@ -127,6 +130,21 @@ class Game {
     readFrame() {
         this.#check(this.#module._JellyReadFrame(this.#handle));
         return JSON.parse(this.#output());
+    }
+
+    readSnapshot() {
+        this.#check(this.#module._JellyReadSnapshot(this.#handle));
+        return JSON.parse(this.#output());
+    }
+
+    // Shares the same event queue as readFrame(). Snapshot reads never drain it.
+    readEvents() {
+        this.#check(this.#module._JellyReadEvents(this.#handle));
+        return JSON.parse(this.#output());
+    }
+
+    isEnded() {
+        return this.#check(this.#module._JellyIsEnded(this.#handle)) === 1;
     }
 
     reset() {

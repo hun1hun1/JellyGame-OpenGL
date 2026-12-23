@@ -6,6 +6,8 @@
 #include "WorldView.h"
 
 #include <chrono>
+#include <deque>
+#include <map>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -57,6 +59,8 @@ public:
     void ExpireMovement(const std::string& playerId);
     void Advance(std::chrono::steady_clock::time_point now);
     bool ReceiveSnapshot(const JellyCore::WorldSnapshot& snapshot);
+    void UpdateGuestPresentation(std::chrono::steady_clock::time_point now);
+    void ResetGuestPresentation();
     bool ReceiveEvent(const JellyCore::GameEvent& event);
     std::vector<JellyCore::GameEvent> ConsumeEvents();
     const JellyCore::WorldSnapshot* Snapshot() const;
@@ -65,13 +69,29 @@ public:
 private:
     void RefreshHostView(JellyCore::WorldSnapshot snapshot);
 
+    struct PositionSample {
+        std::chrono::steady_clock::time_point time;
+        glm::vec3 position;
+    };
+
+    struct RemoteTrack {
+        std::deque<PositionSample> samples;
+        JellyCore::Counter tick = 0;
+        int deaths = 0;
+    };
+
     const StageAsset::Json& scene;
     std::unique_ptr<OfflineSession> offline;
     std::unique_ptr<JellyCore::HostSession> hostSession;
     std::unique_ptr<JellyCore::GuestSession> guestSession;
     std::optional<JellyCore::WorldSnapshot> hostSnapshot;
     std::vector<JellyCore::GameEvent> events;
+    void UpdateCamera(std::chrono::steady_clock::time_point now);
+    SurvivalCamera camera;
+    std::optional<std::chrono::steady_clock::time_point> cameraTime;
     WorldView worldView;
+    std::map<std::string, RemoteTrack> remoteTracks;
+    bool newGuestSnapshot = false;
     std::string localPlayerId;
 };
 

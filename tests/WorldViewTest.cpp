@@ -79,7 +79,19 @@ void Verify(const Json& scene, Json recording)
     detached.ReadSnapshot(JellyCore::ReadSnapshot(JellyCore::Encode(frame)), "me", scene);
     Require(detached.tints.size() == 1 && detached.tints.at(frame.jellies.front().id) == glm::vec3(0, 0, 1),
         "Repaint did not replace the old owner's tint");
+    Require(detached.JellyTint(detached.Jellies().at(removed)) == glm::vec3(0, 0, 1) &&
+        detached.JellyTint(detached.Jellies().at(kept)) == glm::vec3(1),
+        "Owner color leaked to an unclaimed jelly");
+    frame.jellies.front().ownerId.clear();
+    detached.ReadSnapshot(frame, "me", scene);
+    Require(detached.tints.empty() && detached.JellyTint(detached.Jellies().at(removed)) == glm::vec3(1),
+        "An unclaimed jelly kept a stale tint");
+    frame.jellies.front().tint.reset();
+    detached.ReadSnapshot(frame, "me", scene);
+    Require(detached.tints.empty() && detached.JellyTint(detached.Jellies().at(removed)) == glm::vec3(1),
+        "Clearing paint did not restore neutral white");
     detached.ReadSnapshot(first, "me", scene);
+    Require(!detached.JellyTint(detached.Jellies().at(removed)), "Paint material leaked into classic");
     Require(!detached.result && detached.tints.empty() && !detached.elapsedMs, "Stale mode data");
     Require(detached.RotorTransform("candy") == glm::mat4(1) && !detached.RendererHidden("draw") &&
         !detached.PuddingTime("spring"), "Stale dynamic state");
@@ -93,6 +105,25 @@ void Verify(const Json& scene, Json recording)
     throw std::runtime_error("Duplicate tick accepted");
 }
 
+
+void VerifyMinimapArrow(const Json& scene)
+{
+    const auto& map = scene.at("visual").at("minimap");
+    const auto origin = UnitySpace::ConvertVector(StageAsset::Vec3(map.at("arrowOrigin")));
+    const auto initial = UnitySpace::ConvertRotation(StageAsset::Rotation(map.at("arrowRotation")));
+    const auto offset = UnitySpace::ConvertVector(StageAsset::Vec3(map.at("arrowOffset")));
+    const glm::vec3 location(-71, 10, -33);
+    const glm::vec3 forward(0, 0, -1);
+    for (int turn = 0; turn < 4; ++turn) {
+        const auto yaw = glm::angleAxis(turn * glm::half_pi<float>(), glm::vec3(0, 1, 0));
+        const auto pitched = yaw * glm::angleAxis(0.4f, glm::vec3(1, 0, 0));
+        const auto arrow = MinimapArrowTransform(map, location, pitched);
+        const auto center = glm::vec3(arrow * glm::vec4(origin, 1));
+        const auto direction = glm::mat3(arrow) * (initial * forward);
+        Require(glm::length(center - location - offset) < 0.001f, "Marker moved off its pivot");
+        Require(glm::length(direction - yaw * forward) < 0.001f, "Marker yaw flipped or picked up pitch");
+    }
+}
 
 void VerifyPickupPlacement(const StageAsset::ContentSource& content, const Json& scene, const WorldView& survival)
 {
@@ -115,9 +146,13 @@ void VerifyPickupPlacement(const StageAsset::ContentSource& content, const Json&
         const auto pose = UnitySpace::MakeTransform({3, 0.1f, -2}, glm::angleAxis(0.7f, glm::vec3(0, 1, 0)), glm::vec3(1));
         const auto model = survival.JellyModel(pose, start, original, low, high);
         float feet = (model * glm::vec4(mesh.vertices.front().position, 1)).y;
+        float top = feet;
         for (const auto& vertex : mesh.vertices) {
-            feet = std::min(feet, (model * glm::vec4(vertex.position, 1)).y);
+            const float height = (model * glm::vec4(vertex.position, 1)).y;
+            feet = std::min(feet, height);
+            top = std::max(top, height);
         }
+        Require(std::abs(top - feet - 1.995f) < 0.001f, "Survival pickup size changed");
         // The transformed bounds can extend slightly beyond the actual toes.
         Require(feet >= 0.099f && feet < 0.13f, "Pickup clipped into the biscuit or floated above it");
         auto falling = pose;
@@ -135,31 +170,77 @@ void VerifySurvival(const StageAsset::ContentSource& content, const Json& record
     const TileVisual tiles(content, scene);
     JellyCore::TileState tile{12, {0, 0, 0}, "normal", 0};
     const auto normal = tiles.Sample(tile, 0);
-    Require(normal && !normal->tint && normal->model[1][1] > 0 && normal->model[2][2] > 0 &&
+    Require(normal && normal->flash == 0 && normal->model[1][1] > 0 && normal->model[2][2] > 0 &&
         std::abs(normal->model[1][2]) < 0.001f, "Cookie should lie flat in the arena");
     tile.phase = "blinking";
     const auto warning = tiles.Sample(tile, 299);
     const auto next = tiles.Sample(tile, 319);
-    Require(warning && next && warning->tint && warning->tint->r > warning->tint->g &&
+    Require(warning && next && warning->flash >= 0.25f && warning->flash <= 0.88f &&
         warning->model != next->model && tile.position == glm::vec3(0), "Tile warning missing or moved collision");
     tile.phase = "gone";
     Require(!tiles.Sample(tile, 320), "Fallen tile still visible");
 
     auto snapshot = JellyCore::ReadSnapshot(recording.at("snapshots").front());
     snapshot.mode = "survival";
+    tile.phase = "normal";
     snapshot.tiles.push_back(tile);
+    snapshot.players.resize(2);
     auto& player = snapshot.players.front();
+    auto& other = snapshot.players.back();
     player.status.level = 1;
+    player.status.modelScale = 2;
+    player.position = {0, 1.5f, 0};
+    other.id = "spectator-target";
+    other.alive = true;
+    other.status.modelScale = 2;
+    other.position = {20, 1.5f, 0};
+    snapshot.elapsedMs = 500;
+    snapshot.jellies.clear();
+    auto& pickup = snapshot.jellies.emplace_back();
+    pickup.id = "sj-1";
+    pickup.visualTemplate = 0;
+    pickup.position = {1, 0.1f, 2};
     WorldView view;
     view.ReadSnapshot(snapshot, player.id, scene);
     VerifyPickupPlacement(content, scene, view);
     const auto camera = view.camera;
     Require(view.CameraSize() == 11.5f, "Incorrect survival zoom");
+    const auto forward = UnitySpace::ConvertRotation(view.cameraRotation) * glm::vec3(0, 0, -1);
+    Require(glm::length(forward - glm::normalize(-camera)) < 0.0001f, "Arena camera missed the floor center");
+    const auto light = view.Lighting({}, 0.6f, {}, false);
+    Require(light.tile.x == 0.6f && light.tile.y == 2 && light.discs[1] == glm::vec4(1, 2, 1, 0),
+        "Incorrect warning or contact shadows");
+    Require(view.Jellies().back().position.y > 0.21f && pickup.position.y == 0.1f &&
+        view.tints.at(pickup.id) == glm::vec3(248, 113, 113) / 255.0f, "Wrong pickup phase or palette");
+    pickup.fallenAtMs = 400;
+    pickup.position.y = -0.2f;
     player.position.y -= 15;
     player.status.level = 2;
     view.ReadSnapshot(snapshot, player.id, scene);
     Require(glm::length(view.camera - camera) < 0.001f && std::abs(view.CameraSize() - 12.6f) < 0.001f,
         "Survival camera followed a falling player or missed growth");
+    Require(view.Lighting({}, 0, {}, false).tile.y == 0 && view.Jellies().back().position == pickup.position,
+        "Falling objects cast shadows or received gravity twice");
+
+    SurvivalCamera fullStep, halfSteps;
+    fullStep.Update(view, 0);
+    halfSteps.Update(view, 0);
+    player.alive = false;
+    view.ReadSnapshot(snapshot, player.id, scene);
+    view.others.front().displayPosition.x = 18;
+    fullStep.Update(view, 0.1);
+    const auto interpolated = view.camera;
+    Require(std::abs(interpolated.x - camera.x - 18 * (1 - std::exp(-0.9f))) < 0.001f,
+        "Spectator camera missed the displayed survivor");
+    halfSteps.Update(view, 0.05);
+    halfSteps.Update(view, 0.05);
+    Require(glm::length(view.camera - interpolated) < 0.001f, "Camera depends on frame rate");
+    WorldView classic;
+    classic.camera = {1, 2, 3};
+    halfSteps.Update(classic, 0.1);
+    halfSteps.Update(view, 0.01);
+    Require(classic.camera == glm::vec3(1, 2, 3) && std::abs(view.camera.x - camera.x - 18) < 0.001f,
+        "Camera history leaked across modes");
 }
 
 void VerifySessionView(
@@ -277,6 +358,7 @@ int main(int argc, char** argv)
         const StageAsset::ContentSource content(std::filesystem::u8path(argv[1]));
         const StageAsset::ContentSource fixtures(std::filesystem::u8path(argv[2]));
         Verify(content.ReadJson("play.json"), fixtures.ReadJson("playback.json"));
+        VerifyMinimapArrow(content.ReadJson("play.json"));
         VerifySurvival(content, fixtures.ReadJson("playback.json"));
         VerifySessionView(content, fixtures);
     } catch (const std::exception& error) {

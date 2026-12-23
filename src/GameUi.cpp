@@ -329,7 +329,7 @@ public:
     void Label(std::vector<StageTen::Sprite>& sprites, std::string text, Rect box, float height) const
     {
         // Use the same exported distance-field atlas as the Windows world HUD.
-        if (text.size() > 44) {
+        if (text.size() > 44 && (!online || !online->playing)) {
             text.resize(44);
         }
         float width = 0;
@@ -425,11 +425,14 @@ public:
         std::snprintf(time, sizeof(time), "%02d:%02d", remaining / 60, remaining % 60);
         DrawLayer(sprites, "hud-timer");
         DrawNumbers(sprites, time, {0.5f, 0.943f}, 1);
-        if (showScore) {
+        const auto* hud = online && online->active ? &online->hud : nullptr;
+        if (showScore && !hud) {
             DrawNumbers(sprites, std::to_string(status.score), {0.5f, 0.899f}, 0.6f);
         }
         anchorNewSprites(HudAnchor::Top);
-        if (!online || !online->active || online->showClassicGoal) {
+        constexpr glm::vec4 background{0.015f, 0.025f, 0.06f, 0.84f};
+        constexpr glm::vec4 accent{0.025f, 0.24f, 0.25f, 0.95f};
+        if (!hud || hud->showClassicGoal) {
             const auto color = std::to_string(static_cast<int>(status.targetType));
             DrawLayer(sprites, "goal-" + color + "-" + std::to_string(status.targetLevel));
             const auto linear = glm::pow(glm::vec3(status.systemColor) / 255.0f, glm::vec3(2.2f));
@@ -438,18 +441,31 @@ public:
             if (goalReached) {
                 DrawLayer(sprites, "hud-check");
             }
-            anchorNewSprites(HudAnchor::TopLeft);
+        } else if (!hud->heading.empty()) {
+            const Rect heading{{0.02f, 0.91f}, {0.205f, 0.06f}};
+            const Rect objective{{0.02f, 0.86f}, {0.205f, 0.05f}};
+            DrawQuad(sprites, {}, heading, accent);
+            Label(sprites, hud->heading, heading, 0.031f);
+            DrawQuad(sprites, {}, objective, background);
+            Label(sprites, hud->objective, objective, 0.024f);
         }
-        if (online && online->active) {
+        anchorNewSprites(HudAnchor::TopLeft);
+        if (hud) {
             Button(sprites, "LEAVE", leaveButton, false);
         } else {
             DrawLayer(sprites, "hud-buttons");
         }
         anchorNewSprites(HudAnchor::TopRight);
-        if (online && online->active) {
-            const Rect statusBar{{0.275f, 0.82f}, {0.45f, 0.05f}};
-            DrawQuad(sprites, {}, statusBar, {0.015f, 0.025f, 0.06f, 0.84f});
-            Label(sprites, online->hud, statusBar, 0.024f);
+        if (hud) {
+            const float rankWidth = hud->rank.empty() ? 0.0f : 0.12f;
+            const Rect statusBar{{0.275f, 0.84f}, {0.45f - rankWidth, 0.055f}};
+            DrawQuad(sprites, {}, statusBar, background);
+            Label(sprites, hud->stats, statusBar, 0.026f);
+            if (!hud->rank.empty()) {
+                const Rect rank{{statusBar.origin.x + statusBar.size.x, statusBar.origin.y}, {rankWidth, statusBar.size.y}};
+                DrawQuad(sprites, {}, rank, accent);
+                Label(sprites, hud->rank, rank, 0.026f);
+            }
             anchorNewSprites(HudAnchor::Top);
         }
     }
@@ -498,6 +514,12 @@ Screen Ui::GetScreen() const
 bool Ui::HasWorld() const
 {
     return GetScreen() >= Screen::Game && GetScreen() != Screen::Online;
+}
+
+bool Ui::ShowsMinimap() const
+{
+    const auto* online = state->online;
+    return PlaysGame() && (!online || !online->active || online->hud.showMinimap);
 }
 
 void Ui::SyncOnline(OnlinePanel& panel, const Json& font)

@@ -95,10 +95,12 @@ try {
 | `JellyRemovePlayer(h)` | 같은 형식으로 지정한 참가자를 제거하면 1, 없는 참가자이면 0을 반환한다. |
 | `JellyStart(h)`, `JellyStep(h, ticks)` | 경기를 시작하고 고정 갱신을 실행한다. 갱신의 반환값은 진행한 틱 수다. |
 | `JellyReadFrame(h)`, `JellyOutput(h)`, `JellyOutputSize(h)` | 읽기 성공 시 프레임 JSON, 실패 시 오류 문자열을 출력 버퍼에 둔다. 마지막 두 함수로 오프셋과 길이를 얻어 즉시 복사한다. 잘못된 핸들이면 둘 다 0이다. |
+| `JellyReadSnapshot(h)`, `JellyReadEvents(h)` | 성공 시 0을 반환하고 각각 상태 객체와 이벤트 배열을 출력 버퍼에 JSON으로 쓴다. |
+| `JellyIsEnded(h)` | 진행 중 0, 종료 시 1을 반환한다. 별도의 JSON 출력은 없다. |
 | `JellyReset(h)`, `JellyDestroy(h)` | 리셋 또는 해제한다. 해제한 핸들에 대한 C 호출은 실패한다. |
 | `JellyAllocatedBytes()` | 모듈 전체의 `mallinfo().uordblks` 값이다. `core.memory()`는 이 값과 현재 선형 메모리 크기를 각각 반환한다. |
 
-입력은 다음 예약·리셋·해제 전에 소비한다. 출력은 같은 핸들의 다음 변경 호출까지만 유효하다. **다른 핸들에서 메모리를 확장해도 기존 JS 배열 뷰가 무효화될 수 있다.** WASM 호출 후 항상 새 `HEAPU8`를 얻는다. 버퍼는 모듈 소유이며 JS에서 직접 해제하지 않는다.
+입력은 다음 예약·리셋·해제 전에 소비한다. 출력은 `JellyOutput`과 `JellyOutputSize`로 즉시 복사한다. 같은 핸들의 다음 작업은 `JellyIsEnded`를 포함해 출력 버퍼를 비운다. **다른 핸들에서 메모리를 확장해도 기존 JS 배열 뷰가 무효화될 수 있다.** WASM 호출 후 항상 새 `HEAPU8`를 얻는다. 버퍼는 모듈 소유이며 JS에서 직접 해제하지 않는다.
 
 별도 반환값이 없는 작업은 성공 시 0이다. 음수 오류는 JS에서 `Error.code`로 전달한다. `-1`은 유효하지 않은 핸들, `-2`는 호출 순서, `-3`은 요청 형식·버전·참가자 오류, `-4`는 월드 초기화 실패, `-5`는 기타 실행 오류다. JS에서 먼저 검사하는 값은 `TypeError`나 `RangeError`가 될 수 있다. `-4`에서는 경로와 설정을 고친 뒤 다시 초기화하고, 경기 도중 `-5`가 발생하면 월드를 리셋하거나 해제한다.
 
@@ -108,22 +110,67 @@ try {
 
 - **시간 기준**　실시간 월드는 호스트의 `performance.now()`를 사용한다. `submit(senderId, input, receivedAtMs)`에서 마지막 인자를 생략하면 호출 시각을 사용한다. 대기 시간이 300ms 이상인 입력을 거절하고 수락한 입력에만 만료 시각을 설정한다. 다른 창에서 받은 시각은 창의 `performance.timeOrigin + performance.now()`에서 워커의 `performance.timeOrigin`을 빼서 워커 기준으로 변환한다. 원격 참가자가 보낸 시각은 쓰지 않는다.
 - **갱신**　`step()` 호출 직전에 만료를 검사하므로 워커는 한 번에 한 틱씩 진행한다. `expireMovement(playerId)`는 해당 이동축을 비우고 순번·점프 번호·대기 점프를 보존한다. 실제 감속에는 기존 물리 규칙을 적용한다. 직접 중립 입력을 만들어 순번을 올리지 않는다.
-- **퇴장**　서버의 `player_left`와 경기·세대를 확인한 뒤 게스트에 대해 `removePlayer(playerId)`를 호출한다. `true`이면 즉시 `readFrame()`을 한 번 호출한다. 서바이벌은 같은 틱에 종료될 수 있다. 결과가 있으면 마지막 상태와 결과를 전송하고 `step()`을 멈춘다. 경기 중 중복 퇴장은 `false`다. 호스트 이탈은 서버에서 경기 중단으로 처리한다.
+- **퇴장**　서버의 `player_left`와 경기·세대를 확인한 뒤 게스트에 대해 `removePlayer(playerId)`를 호출한다. `true`이면 즉시 9-5의 분리 읽기를 실행한다. 9-4에서 `readFrame()`을 사용하는 경우 한 번만 호출한다. 서바이벌은 같은 틱에 종료될 수 있다. 결과가 있으면 마지막 상태와 결과를 전송하고 `step()`을 멈춘다. 경기 중 중복 퇴장은 `false`다. 호스트 이탈은 서버에서 경기 중단으로 처리한다.
 - **오류와 수명**　두 제어 함수는 경기 진행 중에만 허용한다. 시작 전과 종료 후는 `-2`, 비어 있거나 문자열이 아닌 ID는 `-3`, 해제한 핸들은 `-1`이다. `reset()`과 `dispose()`는 만료 정보를 비운다.
 
 **확인 결과**　Emscripten 4.0.15 Release 전체 CTest 5개를 통과했다. Node와 Firefox 워커에서 299ms와 300ms 경계의 이동을 직접 보낸 중립 입력과 대조했다. 지연·중복 입력, 점프, 퇴장 후 입력 거절, 마지막 참가자 퇴장, 재경기와 서바이벌의 즉시 종료를 확인했다. 초기 v1과 확장판의 JS·WASM을 교차 조합해 기존 50틱 재생도 확인했다. 구버전 모듈에서는 호스트 생성을 거절한다.
 
 별도 [웹 호스트 모의 중계](웹_전용_방_WASM_호스트_전환_가이드.md)에서는 2인·4인이 각각 워커 하나로 150틱을 마쳤다. `node Relay.cjs 4 controls`에서는 한 명의 입력이 중단되고 다른 한 명의 퇴장이 두 번 통지돼도 남은 3명의 결과가 일치했다. [9-4 S22 실기기 시험](CPP_공통_게임_코어_9_4단계_S22_웹_호스트_검증.md)에서는 150초 경기 네 판의 처리 시간과 발열, 화면 전환 중 호스트 동작을 측정했다. 실제 C++ 방 서버와 WebGL 통합 검증은 남았다.
 
+## 9-5. 웹 호스트의 상태와 이벤트 분리 읽기
+
+[모의 중계 워커](../../tests/wasm/HostWorker.mjs)는 물리와 이벤트 처리를 약 50Hz로 유지하면서 전송할 때만 전체 상태를 만든다. `JellyCore.mjs`, `JellyGameWasm.mjs`, `JellyGameWasm.wasm`을 함께 갱신한다. `core.supportsHostControls`와 `core.supportsSplitRead`를 확인한 뒤 `createHost()`를 호출한다. ABI는 v1을 유지한다. 기존 `readFrame()` 호출은 그대로 동작한다.
+
+| JS 호출 | 동작 |
+| --- | --- |
+| `game.readSnapshot()` | 최신 상태를 반환한다. 반복 호출하거나 `snapshot_request`에 응답해도 이벤트는 보존된다. |
+| `game.readEvents()` | 지난 소비 이후 쌓인 이벤트를 순서대로 반환하고 큐를 비운다. 빈 큐는 `[]`다. `readFrame()`과 같은 큐를 사용한다. |
+| `game.isEnded()` | 스냅샷 생성이나 이벤트 소비 없이 종료 여부를 반환한다. |
+
+`start()` 직후 틱 0, `step(1)`이 성공한 매 틱, `removePlayer()`가 성공한 직후에 아래 처리를 한 번 수행한다. `tick`은 성공한 고정 갱신 횟수다. `nextPublishMs`는 경기마다 0에서 시작한다.
+
+```js
+const elapsedMs = Math.round(tick * config.fixedSeconds * 1000);
+const due = elapsedMs >= nextPublishMs;
+const snapshot = due || game.isEnded() ? game.readSnapshot() : null;
+const events = game.readEvents();
+if (snapshot || events.length) postMessage({ type: 'frame', snapshot, events });
+if (snapshot) nextPublishMs = elapsedMs + 50 - elapsedMs % 50;
+if (snapshot?.result) closeGame();
+```
+
+전송 시각은 시작 기준 50ms의 배수로 유지한다. 약 20ms 간격의 물리에서는 0, 3, 5, 8, 10틱 순서다. 이벤트만 오면 직전 상태를 유지한다. 서바이벌 퇴장으로 전송 시각 전에 경기가 끝나면 별도 종료 이벤트가 없어도 즉시 마지막 상태와 결과를 전달한다. 종료 후 `step()`은 호출하지 않는다. 세 읽기 함수는 시작 전·리셋 후에 `-2`, 핸들 해제 후에 `-1`을 반환하는 C 함수를 사용하며, JS에서는 해당 코드로 예외가 발생한다.
+
+### 4인 재생 비교
+
+기본 CTest에서 네 모드를 각각 1초씩 비교한다. 150초 클래식은 시험 패키지에서 `node RunNode.mjs --host-reads` 또는 `python3 -B BrowserTest.py firefox --host-reads`로 재현한다. 브라우저에서는 `/?host-reads`로 연다. 결과의 `splitRead`와 동봉한 `reports/host-reads.json`에서 두 방식을 비교할 수 있다.
+
+시드 47의 두 월드에 4명 모두 매 틱 같은 입력을 제출했다. 첫 틱에 점프하고 p1은 오른쪽, 나머지는 왼쪽으로 계속 이동했다. 매 틱 이벤트 배열과 전송 대상 틱의 상태를 JSON으로 대조했다. 두 환경 모두 7,500틱 동안 틱 0을 포함한 전체 상태 3,001개, 이벤트 1,639건의 내용과 순서, 최종 결과가 각 환경의 기존 읽기 방식과 일치했다.
+
+| Linux PC, 1회 측정 | 매 틱 전체 읽기 7,501회 | 분리 읽기, 전체 상태 3,001회 | 누적 읽기 시간 감소 |
+| --- | ---: | ---: | ---: |
+| Node 18.19.1 | 9,145 ms | 3,571 ms | 61.0% |
+| Firefox 162.0 워커 | 10,827 ms | 4,271 ms | 60.6% |
+
+WASM 호출과 JSON 변환을 포함한 누적 읽기 시간이다. 물리 갱신, 비교용 직렬화, 화면 표시, 소켓 처리 시간은 제외했다. 서버로 전송하는 상태는 양쪽 모두 3,001개이며 메시지 규격도 같다. 같은 입력을 사용한 [S22 실기기 검증](CPP_공통_게임_코어_9_5단계_S22_분리_읽기_검증.md)에서 누적 읽기 시간은 15,038.4 ms에서 6,083.3 ms로 59.5% 줄었다. 별도 4인 실시간 경기에서 전체 상태 본문 전송량은 약 4.73 Mbps였다. Firefox 모의 중계에서도 2인·4인·4인 입력 중단 및 퇴장 시험이 모두 150틱, 전체 상태 61개로 끝났다.
+
+## 9-6. 웹 전용 방의 변경분 전송
+
+[9-6 구현과 S22 검증](CPP_공통_게임_코어_9_6단계_웹_변경분_전송_및_검증.md)에서 전송할 상태 3,001개를 전체 상태 174개와 변경분 2,827개로 보냈다. 웹 클라이언트와 중계기에서 합의하는 선택 기능이며 코어 ABI v1은 유지한다. 9-6 당시 전체 시험은 `WasmWorldDelta`를 포함한 6개였다. `JellyGameWasm-Stage9.zip`은 9-5 코어 시험용이며 최신 변경분 예제는 `JellyGame-Web-WASM-Host-Lab.zip`에 담았다.
+
+## 9-7. 웹 전용 방의 선택 압축
+
+[9-7 구현과 S22 검증](CPP_공통_게임_코어_9_7단계_웹_상태_압축_및_검증.md)에서 전원이 지원하는 웹 전용 방에 메시지별 압축을 추가했다. S22 4인 클래식 150초에서 상태 본문이 같은 경기의 1.470 Mbps에서 0.747 Mbps로 49.19% 줄었다. 압축 미지원 방은 변경분을 유지하며 변경분도 지원하지 않으면 전체 상태를 보낸다. 현재 소스의 전체 시험은 `WasmWorldCompression`을 포함한 7개다. `JellyGameWasm-Stage9.zip`은 9-5 코어 배포본으로 유지한다. 압축 예제와 계측 결과는 `JellyGame-Web-WASM-Host-Lab.zip` 또는 개발자 ZIP의 `wasm-host-lab/`에 있다.
+
 ## 측정과 검증 범위
 
-**패키지 독립 실행**　최종 ZIP을 저장소 외부의 빈 폴더에 풀어 `SHA256SUMS`에 있는 62개 파일을 검사했다. 시스템 Node 18.19.1에서 `Bindings.mjs`와 `RunNode.mjs`를, Firefox 162.0에서 `BrowserTest.py`를 실행했다. 두 환경 모두 한 명의 클래식 2회와 두 명의 네 모드 각 1회에서 모드·틱 수·프레임 수·이벤트 수·최종 결과가 ZIP의 `reports/` 기록과 일치했다. 브라우저 진단은 표준 오류에, 자동 시험 결과 JSON은 표준 출력에 기록한다.
+**패키지 독립 실행**　최종 ZIP을 저장소 외부의 빈 폴더에 풀어 `SHA256SUMS`에 있는 63개 파일을 검사했다. 시스템 Node 18.19.1에서 `Bindings.mjs`와 `RunNode.mjs`를, Firefox 162.0에서 `BrowserTest.py`를 실행했다. 두 환경 모두 한 명의 클래식 2회와 두 명의 네 모드 각 1회에서 모드·틱 수·프레임 수·이벤트 수·최종 결과가 ZIP의 `reports/` 기록과 일치했다. 브라우저 진단은 표준 오류에, 자동 시험 결과 JSON은 표준 출력에 기록한다.
 
 아래 빌드 시험과 시간 측정의 Node 버전은 Emscripten SDK에 포함된 22.16.0이다.
 
 | 환경 | 결과 |
 | --- | --- |
-| Emscripten 4.0.15 Release | 최소 구성 CTest 2/2, 전체 구성 5/5. 기존 코어 WASM은 1,803,681바이트, 9-4 빌드는 1,808,028바이트다. |
+| Emscripten 4.0.15 Release | 최소 구성 CTest 2/2, 전체 구성 5/5. 기존 코어 WASM은 1,803,681바이트, 9-4 빌드는 1,808,028바이트, 9-5 빌드는 1,809,648바이트다. |
 | Node 22.16.0 | C ABI의 버퍼·오류·해제 검사와 [수명 시험](../../tests/wasm/Lifecycle.mjs)을 통과했다. |
 | Firefox 162.0, Linux 헤드리스 | 실제 HTTP 요청과 모듈 워커에서 같은 수명 시험을 통과했다. 그래픽 초기화 경고가 있었으며 브라우저 화면 렌더링이나 GPU 성능은 검증하지 않았다. |
 | Linux 네이티브 Jolt | 코어 단독 13/13, 클라이언트 22/22, AddressSanitizer와 UndefinedBehaviorSanitizer를 켠 전용 호스트 시험 4/4를 통과했다. |

@@ -14,6 +14,7 @@ SurvivalPattern Pattern(int cycle);
 float BattleSpeed(float base, float scale);
 bool CanEat(const PlayerState& attacker, const PlayerState& victim, Counter nowMs);
 bool SupportedMode(const std::string& mode);
+bool RanksAhead(const std::string& mode, const PlayerState& a, const PlayerState& b);
 
 // Created once per match. World contacts and movement are supplied by the host.
 class ModeRules {

@@ -2,6 +2,7 @@
 
 #include "AndroidProfiler.h"
 #include "AndroidContentSource.h"
+#include "MinimapPlacement.h"
 #include "PlayerVisualMotion.h"
 #include "WorldView.h"
 #include "UnitySpace.h"
@@ -365,6 +366,7 @@ struct Instance {
     glm::mat4 model;
     bool player = false;
     std::optional<glm::vec3> tint;
+    float tileFlash = -1;
 };
 
 struct Camera {
@@ -374,6 +376,7 @@ struct Camera {
     int mask;
     float fov;
     bool orthographic, sky;
+    const StageFive::WorldView* survival = nullptr;
 };
 
 struct CameraData {
@@ -541,6 +544,15 @@ public:
         };
         makeScenePipelines(mainPipelines, worldFormat);
         makeScenePipelines(mapPipelines, textureFormat);
+        const std::unique_ptr<SDL_GPUShader, decltype(release)> survivalVertex(
+            MakeShader(device, "shaders/survival.vert.spv", SDL_GPU_SHADERSTAGE_VERTEX, 0, 1), release);
+        const std::unique_ptr<SDL_GPUShader, decltype(release)> survivalFragment(
+            MakeShader(device, "shaders/survival.frag.spv", SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 2), release);
+        for (int mirrored = 0; mirrored < 2; ++mirrored) {
+            const auto front = mirrored ? SDL_GPU_FRONTFACE_CLOCKWISE : SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE;
+            survivalPipelines[mirrored] = TrackPipeline(MakePipeline(device, survivalVertex.get(), survivalFragment.get(),
+                worldFormat, true, true, true, false, SDL_GPU_CULLMODE_BACK, front));
+        }
         if (bloomSettings.y > 0.0f) {
             const std::unique_ptr<SDL_GPUShader, decltype(release)> bloomFragment(
                 MakeShader(device, "shaders/bloom.frag.spv", SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1), release);
@@ -626,6 +638,8 @@ public:
             Require(SDL_GetGPUSwapchainTextureFormat(device, window) == outputFormat, "Restored swapchain format");
             SDL_Log("STAGE10 presentation surface restored");
         }
+        const bool survival = game && !game->tiles.empty();
+        showMinimap = showMinimap && !survival;
         UploadBatch upload(device);
         bool pendingPlayerUpload = false;
         std::vector<Instance> instances;
@@ -635,7 +649,9 @@ public:
             if (game) {
                 PrepareWorld();
                 instances = MakeInstances(*game, frameSeconds, upload, pendingPlayerUpload);
-                ResizeShadow(worldScalePercent);
+                if (!survival) {
+                    ResizeShadow(worldScalePercent);
+                }
             }
             spriteTextures.reserve(sprites.size());
             for (const auto& sprite : sprites) {
@@ -705,26 +721,30 @@ public:
                     worldFormat == packedWorldFormat ? "B10G11R11_UFLOAT_PACK32" : "R16G16B16A16_SFLOAT");
             }
             const auto mainCamera = MainCamera(*game, layout.WorldAspect());
+            const bool paint = game->mode == "color_paint";
             const auto& status = game->player.status;
             const auto playerColor = glm::vec3(status.renderedColor) / 255.0f;
             const auto lightMatrix = [&] {
+                if (survival) {
+                    return glm::mat4(1);
+                }
                 const ProfileRenderPass profile(ProfilePhase::RenderShadow, commands, "Shadow");
                 return DrawShadow(commands, mainCamera, *game, instances);
             }();
             {
                 const ProfileRenderPass profile(ProfilePhase::RenderWorld, commands, "Main world");
-                DrawWorld(commands, mainTarget, mainPipelines, mainCamera, lightMatrix, instances, playerColor);
+                DrawWorld(commands, mainTarget, mainPipelines, mainCamera, lightMatrix, instances, playerColor, paint);
             }
             minimapAge += std::max(0.0f, frameSeconds);
             constexpr float minimapPeriod = 1.0f / 20;
             if (showMinimap && (!minimapReady || minimapAge >= minimapPeriod ||
                     !capturePath.empty())) {
                 const ProfileRenderPass profile(ProfilePhase::RenderMinimap, commands, "Minimap");
-                DrawWorld(commands, mapTarget, mapPipelines, MapCamera(), lightMatrix, instances, playerColor);
+                DrawWorld(commands, mapTarget, mapPipelines, MapCamera(), lightMatrix, instances, playerColor, paint);
                 minimapAge = minimapReady ? std::fmod(minimapAge, minimapPeriod) : 0.0f;
                 minimapReady = true;
             }
-            if (bloomTexture) {
+            if (bloomTexture && !survival) {
                 DrawBloom(commands);
             }
         }
@@ -747,7 +767,7 @@ public:
         SDL_SetGPUViewport(pass, &fullViewport);
         if (game) {
             const ProfileRenderPass profile(ProfilePhase::RenderComposite, commands, "Composite");
-            DrawComposite(commands, pass, outputSize, layout, showMinimap);
+            DrawComposite(commands, pass, outputSize, layout, showMinimap, survival);
         }
         {
             const ProfileRenderPass profile(ProfilePhase::RenderSprites, commands, "Sprites");
@@ -1086,8 +1106,8 @@ private:
             Project(orthographic, game.CameraSize(), aspect,
                 scene->at("cameraNear"), scene->at("cameraFar"), fov),
             position, rotation * glm::vec3(0, 0, -1),
-            LinearColor(game.tiles.empty() ? Color(visual->at("clearColor")) : StageFive::TileVisual::milkColor),
-            visual->at("cameraMask"), fov, orthographic, game.tiles.empty() && visual->value("clearFlags", 0) == 1};
+            LinearColor(Color(visual->at("clearColor"))), visual->at("cameraMask"), fov, orthographic,
+            visual->value("clearFlags", 0) == 1, game.tiles.empty() ? nullptr : &game};
     }
 
     Camera MapCamera() const
@@ -1100,20 +1120,6 @@ private:
                 map->at("near"), map->at("far"), fov),
             mapPosition, rotation * glm::vec3(0, 0, -1), LinearColor(Color(map->at("clear"))),
             map->at("mask"), fov, orthographic, map->value("clearFlags", 0) == 1};
-    }
-
-    glm::mat4 ArrowTransform(glm::vec3 position, glm::quat rotation) const
-    {
-        const auto initial = UnitySpace::ConvertRotation(Rotation(map->at("arrowRotation")));
-        if (map->at("arrowOnlyYaw")) {
-            const auto axis = rotation * glm::vec3(0, 0, -1);
-            const auto oldAxis = initial * glm::vec3(0, 0, -1);
-            const float yaw = std::atan2(-axis.x, -axis.z) - std::atan2(-oldAxis.x, -oldAxis.z);
-            rotation = glm::angleAxis(yaw, glm::vec3(0, 1, 0)) * initial;
-        }
-        return UnitySpace::MakeTransform(position + UnitySpace::ConvertVector(Vec3(map->at("arrowOffset"))),
-            rotation, glm::vec3(1)) * glm::mat4_cast(glm::inverse(initial)) *
-            glm::translate(glm::mat4(1), -UnitySpace::ConvertVector(Vec3(map->at("arrowOrigin"))));
     }
 
     std::vector<Instance> MakeInstances(const StageFive::WorldView& game, float frameSeconds, UploadBatch& upload,
@@ -1136,7 +1142,7 @@ private:
         sceneTime += delta;
         const auto destination = position + UnitySpace::ConvertVector(Vec3(map->at("offset")));
         mapPosition = glm::mix(mapPosition, destination, std::clamp(delta * map->at("smooth").get<float>(), 0.0f, 1.0f));
-        const auto arrow = ArrowTransform(position, rotation);
+        const auto arrow = StageFive::MinimapArrowTransform(*map, position, rotation);
         std::vector<Instance> instances;
         instances.reserve(terrain.size() + game.Jellies().size() + icons.size() + 1);
         if (!game.tiles.empty()) {
@@ -1146,7 +1152,7 @@ private:
             const auto& draw = terrain.at(tileVisual->index);
             for (const auto& tile : game.tiles) {
                 if (const auto instance = tileVisual->Sample(tile, game.elapsedMs)) {
-                    instances.push_back({&draw, draw.mesh, instance->model, false, instance->tint});
+                    instances.push_back({&draw, draw.mesh, instance->model, false, {}, instance->flash});
                 }
             }
         }
@@ -1193,12 +1199,7 @@ private:
             }
             const auto pose = UnitySpace::MakeTransform(jelly.position, jelly.rotation, glm::vec3(1));
             const auto model = game.JellyModel(pose, draw.start, draw.model, mesh->minimum, mesh->maximum);
-            const auto paint = game.tints.find(jelly.id);
-            if (paint != game.tints.end()) {
-                instances.push_back({&draw, mesh, model, true, paint->second});
-            } else {
-                instances.push_back({&draw, mesh, model});
-            }
+            instances.push_back({&draw, mesh, model, false, game.JellyTint(jelly)});
         }
         for (const auto& icon : icons) {
             if (!game.tiles.empty()) {
@@ -1231,7 +1232,7 @@ private:
             if (!other.alive) {
                 continue;
             }
-            const auto pose = UnitySpace::MakeTransform(other.position, other.rotation,
+            const auto pose = UnitySpace::MakeTransform(other.displayPosition, other.rotation,
                 glm::vec3(other.status.modelScale)) * childModel;
             instances.push_back({&player, player.mesh, pose, true, glm::vec3(other.status.renderedColor) / 255.0f});
         }
@@ -1331,7 +1332,7 @@ private:
     }
 
     void DrawWorld(SDL_GPUCommandBuffer* commands, const Target& target, const ScenePipelines& pipelines,
-        const Camera& camera, glm::mat4 lightMatrix, const std::vector<Instance>& instances, glm::vec3 playerColor)
+        const Camera& camera, glm::mat4 lightMatrix, const std::vector<Instance>& instances, glm::vec3 playerColor, bool paint)
     {
         SDL_GPUColorTargetInfo color{};
         color.texture = target.color;
@@ -1346,7 +1347,7 @@ private:
         depth.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
         depth.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
         auto* pass = SDL_BeginGPURenderPass(commands, &color, 1, &depth);
-        if (camera.sky) {
+        if (camera.sky || camera.survival) {
             SDL_BindGPUGraphicsPipeline(pass, pipelines.sky);
             SDL_PushGPUVertexUniformData(commands, 0, &fullRect, sizeof(fullRect));
             const SDL_GPUTextureSamplerBinding binding{cube, clampSampler};
@@ -1355,10 +1356,15 @@ private:
             const auto aspect = static_cast<float>(target.width) / target.height;
             struct SkyData {
                 glm::mat4 view, rotation;
-                glm::vec4 multiplier, projection;
+                glm::vec4 multiplier, projection, arena;
             };
-            const SkyData skyData{glm::inverse(camera.view), environment.skyRotation, environment.skyMultiplier,
-                {vertical * aspect, vertical, 0, 0}};
+            SkyData skyData{glm::inverse(camera.view), environment.skyRotation, environment.skyMultiplier,
+                {vertical * aspect, vertical, 0, 0}, {}};
+            if (camera.survival) {
+                skyData.projection.z = 1.0f;
+                skyData.arena = {1.0f / camera.projection[0][0], 1.0f / camera.projection[1][1],
+                    camera.survival->tiles.front().position.y, camera.survival->elapsedMs * 0.001f};
+            }
             SDL_PushGPUFragmentUniformData(commands, 0, &skyData, sizeof(skyData));
             SDL_DrawGPUPrimitives(pass, 6, 1, 0, 0);
         }
@@ -1399,38 +1405,64 @@ private:
         cameraData.lightProjection = lightMatrix;
         cameraData.position = {camera.position, camera.orthographic ? 1.0f : 0.0f};
         cameraData.forward = {camera.forward, 0};
-        SDL_PushGPUFragmentUniformData(commands, 0, &cameraData, sizeof(cameraData));
+        if (camera.survival) {
+            const std::array<glm::vec4, 3> arena{cameraData.position, cameraData.forward, cameraData.lightDirection};
+            SDL_PushGPUFragmentUniformData(commands, 0, arena.data(), sizeof(arena));
+        } else {
+            SDL_PushGPUFragmentUniformData(commands, 0, &cameraData, sizeof(cameraData));
+        }
         SDL_GPUGraphicsPipeline* currentPipeline = nullptr;
         for (const auto& call : calls) {
             const auto& instance = *call.instance;
             const auto& material = *call.material;
             const int style = (material.depthWrite ? 1 : 0) | (material.data.shader.z > 0 ? 2 : 0);
-            auto* pipeline = pipelines.mesh[style][material.cull][UnitySpace::ReversesWinding(instance.model)];
+            const bool mirrored = UnitySpace::ReversesWinding(instance.model);
+            auto* pipeline = camera.survival ? survivalPipelines[mirrored] : pipelines.mesh[style][material.cull][mirrored];
             if (pipeline != currentPipeline) {
                 SDL_BindGPUGraphicsPipeline(pass, pipeline);
                 currentPipeline = pipeline;
             }
-            auto data = material.data;
-            if (instance.player || instance.tint) {
-                const auto tint = instance.tint.value_or(playerColor);
-                data.base = glm::vec4(Linear(tint), 1);
-                data.second = glm::vec4(Linear(glm::mix(tint, glm::vec3(1),
-                    visual->value("playerLightness", 0.6f))), 1);
+            if (camera.survival) {
+                const auto lighting = camera.survival->Lighting(glm::vec3(instance.model[3]), instance.tileFlash,
+                    instance.tint.value_or(playerColor), instance.draw == &player);
+                const SDL_GPUTextureSamplerBinding binding{material.albedo, material.sampler};
+                SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
+                SDL_PushGPUFragmentUniformData(commands, 1, &lighting, sizeof(lighting));
+            } else {
+                BindMaterial(commands, pass, material, instance, playerColor, paint, &target == &mapTarget);
             }
-            data.surface.w *= instance.draw->receive ? 1 : 0;
-            data.brightness.w *= sceneTime;
-            const SDL_GPUTextureSamplerBinding bindings[]{
-                {material.albedo, material.sampler}, {material.normal ? material.normal : white, material.sampler},
-                {cube, clampSampler}, {shadow, shadowSampler}
-            };
-            SDL_BindGPUFragmentSamplers(pass, 0, bindings, 4);
             const std::array<glm::mat4, 2> transform{matrix, instance.model};
             SDL_PushGPUVertexUniformData(commands, 0, transform.data(), sizeof(transform));
-            SDL_PushGPUFragmentUniformData(commands, 1, &data, sizeof(data));
             BindMesh(pass, *instance.mesh);
             SDL_DrawGPUIndexedPrimitives(pass, call.part->count, 1, call.part->first, 0, 0);
         }
         SDL_EndGPURenderPass(pass);
+    }
+
+    void BindMaterial(SDL_GPUCommandBuffer* commands, SDL_GPURenderPass* pass, const Material& material,
+        const Instance& instance, glm::vec3 playerColor, bool paint, bool mapPass)
+    {
+        auto data = material.data;
+        if (paint && !instance.player && instance.tint) {
+            data.shader.x = mapPass ? StageFive::paintMarkerKind : StageFive::paintJellyKind;
+            data.base = glm::vec4(mapPass ? Linear(*instance.tint) : *instance.tint, 1);
+        } else if (instance.player || instance.tint) {
+            const auto tint = instance.tint.value_or(playerColor);
+            data.base = glm::vec4(Linear(tint), 1);
+            if (paint && instance.player) {
+                data.fresnel = data.base;
+            }
+            data.second = glm::vec4(Linear(glm::mix(tint, glm::vec3(1),
+                visual->value("playerLightness", 0.6f))), 1);
+        }
+        data.surface.w *= instance.draw->receive ? 1 : 0;
+        data.brightness.w *= sceneTime;
+        const SDL_GPUTextureSamplerBinding bindings[]{
+            {material.albedo, material.sampler}, {material.normal ? material.normal : white, material.sampler},
+            {cube, clampSampler}, {shadow, shadowSampler}
+        };
+        SDL_BindGPUFragmentSamplers(pass, 0, bindings, 4);
+        SDL_PushGPUFragmentUniformData(commands, 1, &data, sizeof(data));
     }
 
     bool OutputIsSrgb() const
@@ -1456,38 +1488,34 @@ private:
     }
 
     void DrawComposite(SDL_GPUCommandBuffer* commands, SDL_GPURenderPass* pass, glm::vec2 size,
-        const StageTen::ScreenLayout& layout, bool showMinimap)
+        const StageTen::ScreenLayout& layout, bool showMinimap, bool survival)
     {
         const auto uiRect = layout.UiRect();
         const auto uiSize = size * glm::vec2(uiRect.z, uiRect.w);
-        const auto ratios = uiSize / Vec2(map->at("canvasSize"));
-        const float dpi = std::exp2(glm::mix(std::log2(ratios.x), std::log2(ratios.y), map->at("match").get<float>()));
-        const auto dimensions = Vec2(map->at("dimensions")) * dpi;
-        const auto anchor = Vec2(map->at("anchor")) + layout.HudOffset(StageTen::HudAnchor::TopRight);
-        const auto center = size * glm::vec2(uiRect) + uiSize * anchor + Vec2(map->at("position")) * dpi +
-            dimensions * (glm::vec2(0.5f) - Vec2(map->at("pivot")));
+        const auto origin = size * glm::vec2(uiRect) + uiSize * layout.HudOffset(StageTen::HudAnchor::TopRight);
+        const auto [center, dimensions, dpi] = StageFive::MinimapPlacement::Make(*map, origin, uiSize);
         const float angle = glm::radians(map->value("uiRotation", 0.0f));
         const auto& uv = map->at("uvRect");
         const auto& post = visual->at("post");
         const std::array<glm::vec4, 9> data{{
-            {size, post.value("tonemapping", "") == "Neutral" ? 1.f : 0.f, OutputIsSrgb() ? 0.f : 1.f},
+            {size, !survival && post.value("tonemapping", "") == "Neutral" ? 1.f : 0.f, OutputIsSrgb() ? 0.f : 1.f},
             {center, dimensions},
             {Vec2(map->at("contentCenter")) * dpi, Vec2(map->at("contentDimensions")) * dpi},
             {Vec2(uv), uv.at("width"), uv.at("height")},
             XYZW(map->at("maskUv")),
             {std::cos(angle), std::sin(angle), showMinimap ? 1.f : 0.f, map->at("useMask").get<bool>() ? 1.f : 0.f},
-            {Vec2(post.at("vignetteCenter")), post.value("vignetteIntensity", 0.f) * 3.f,
+            {Vec2(post.at("vignetteCenter")), survival ? 0.f : post.value("vignetteIntensity", 0.f) * 3.f,
                 post.value("vignetteSmoothness", 0.f) * 5.f},
             {glm::vec3(LinearColor(Color(post.at("vignetteColor")))),
                 post.value("vignetteRounded", false) ? size.x / size.y : 1.f},
-            bloomSettings
+            survival ? glm::vec4(0) : bloomSettings
         }};
         SDL_BindGPUGraphicsPipeline(pass, output.composite);
         SDL_PushGPUVertexUniformData(commands, 0, &fullRect, sizeof(fullRect));
         SDL_PushGPUFragmentUniformData(commands, 0, data.data(), sizeof(data));
         const SDL_GPUTextureSamplerBinding bindings[]{{mainTarget.color, clampSampler},
             {showMinimap ? mapTarget.color : white, clampSampler}, {maskTexture, clampSampler},
-            {bloomTexture ? bloomTexture : white, clampSampler}};
+            {bloomTexture && !survival ? bloomTexture : white, clampSampler}};
         SDL_BindGPUFragmentSamplers(pass, 0, bindings, 4);
         SDL_DrawGPUPrimitives(pass, 6, 1, 0, 0);
     }
@@ -1614,6 +1642,7 @@ private:
     SDL_GPUGraphicsPipeline* bloomPipeline = nullptr;
     glm::vec4 bloomSettings{};
     ScenePipelines mainPipelines, mapPipelines;
+    SDL_GPUGraphicsPipeline* survivalPipelines[2]{};
     SDL_GPUTextureFormat worldFormat = sceneFormat;
     SDL_GPUTextureFormat outputFormat = SDL_GPU_TEXTUREFORMAT_INVALID;
     OutputPipelines output;

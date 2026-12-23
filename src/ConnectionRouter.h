@@ -56,10 +56,13 @@ public:
     void Record(const JellyCore::PlayerInput& input, TimePoint now);
     void Resume(const JellyCore::PlayerState& player);
     bool Prepare(JellyCore::PlayerInput& input, TimePoint now);
+    bool DirectInputStalled(Counter acknowledged, Counter snapshots, TimePoint now);
 
 private:
     Counter lastSequence = 0, jumpId = 0;
     TimePoint validUntil{};
     bool retry = false;
+    Counter observedSequence = 0, observedSnapshots = 0;
+    TimePoint lastSend{}, lastSnapshot{}, lastProgress{};
 };
 }

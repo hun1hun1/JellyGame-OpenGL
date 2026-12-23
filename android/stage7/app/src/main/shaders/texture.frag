@@ -1,4 +1,5 @@
 #version 450
+#include "Paint.glsl"
 layout(set = 2, binding = 0) uniform sampler2D albedo;
 layout(set = 2, binding = 1) uniform sampler2D normalMap;
 layout(set = 2, binding = 2) uniform samplerCube skyMap;
@@ -70,6 +71,15 @@ void main()
     vec4 source = texel * base;
     if (shader.y >= 0.0 && source.a < shader.y) discard;
     int kind = int(shader.x);
+    if (kind == paintMarkerKind) {
+        color = vec4(base.rgb, 1.0);
+        return;
+    }
+    if (kind == paintJellyKind) {
+        color = vec4(paintJelly(base.rgb, texel.rgb, worldNormal, lightDirection.xyz,
+            cameraPosition.xyz - worldPosition), 1.0);
+        return;
+    }
     if (kind == 5) {
         color = vec4(source.rgb, shader.z > 0 ? source.a : 1.0);
         return;

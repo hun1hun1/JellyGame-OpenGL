@@ -241,13 +241,74 @@ void OnlineGame::Receive(const NetworkEvent& event, TimePoint now)
     }
 }
 
+OnlineHud MakeOnlineHud(const WorldView& world)
+{
+    OnlineHud hud;
+    const auto& player = world.player;
+    const auto& status = player.status;
+    const auto score = "SCORE " + std::to_string(status.score);
+    const auto players = std::to_string(world.others.size() + 1);
+    hud.showClassicGoal = world.mode == "classic" && !player.clearRank;
+    hud.showMinimap = world.mode != "survival";
+    if (world.mode == "eat_battle" || world.mode == "color_paint") {
+        const auto ahead = std::count_if(world.others.begin(), world.others.end(), [&](const auto& other) {
+            return JellyCore::RanksAhead(world.mode, other, player);
+        });
+        hud.rank = "RANK " + std::to_string(ahead + 1) + "/" + players;
+    }
+    if (world.mode == "eat_battle") {
+        hud.heading = "EAT BATTLE";
+        hud.objective = "GET THE MOST KILLS";
+        hud.stats = "KILLS " + std::to_string(player.kills) + "  /  LV." + std::to_string(status.level) + "  /  " + score;
+        const auto until = player.alive ? player.shieldUntilMs : player.respawnAtMs;
+        if (until > world.elapsedMs) {
+            const auto seconds = 1 + (until - world.elapsedMs - 1) / 1000;
+            hud.objective = (player.alive ? "SHIELD " : "RESPAWN IN ") + std::to_string(seconds) + "S";
+        } else if (!player.alive) {
+            hud.objective = "RESPAWNING";
+        }
+    } else if (world.mode == "color_paint") {
+        hud.heading = "COLOR PAINT";
+        hud.objective = "PAINT THE MOST BEARS";
+        const auto& jellies = world.Jellies();
+        const auto total = std::count_if(jellies.begin(), jellies.end(),
+            [](const auto& jelly) { return !jelly.IsConsumed(); });
+        int best = player.paintCount;
+        for (const auto& other : world.others) {
+            best = std::max(best, other.paintCount);
+        }
+        hud.stats = "PAINT " + std::to_string(player.paintCount) + "/" + std::to_string(total) +
+            "  /  BEST " + std::to_string(best) + "  /  " + score;
+    } else if (world.mode == "survival") {
+        hud.heading = "SURVIVAL";
+        hud.objective = player.alive ? "LAST ONE STANDING" : "ELIMINATED";
+        const auto alive = int(player.alive) + std::count_if(world.others.begin(), world.others.end(),
+            [](const auto& other) { return other.alive; });
+        hud.stats = "ALIVE " + std::to_string(alive) + "/" + players;
+        if (player.alive) {
+            hud.stats += "  /  LV." + std::to_string(status.level);
+            if (status.level < 5) {
+                hud.stats += "  " + std::to_string(status.absorbedSinceGrowth) + "/2";
+            }
+        } else if (alive) {
+            hud.stats += "  /  SPECTATING";
+        }
+        hud.stats += "  /  " + score;
+    } else if (world.mode == "classic") {
+        hud.stats = "CLASSIC  /  " + score;
+        if (player.clearRank) {
+            hud.rank = "CLEAR RANK " + std::to_string(player.clearRank);
+        }
+    }
+    return hud;
+}
+
 void OnlineGame::Show()
 {
     panel.playing = match && match->Playing();
     panel.loading = match && !panel.playing && !match->Finished();
     panel.buttons.clear();
-    panel.hud.clear();
-    panel.showClassicGoal = true;
+    panel.hud = {};
     panel.notice = notice;
     const auto button = [&](std::string action, std::string label, bool selected = false) {
         panel.buttons.push_back({std::move(action), std::move(label), selected});
@@ -298,32 +359,7 @@ void OnlineGame::Show()
         panel.title = match->Status();
         panel.detail = match->Config().mode;
         if (panel.playing) {
-            const auto& world = sessions.GetWorldView();
-            const auto& player = world.player;
-            panel.showClassicGoal = world.mode != "survival" && world.mode != "color_paint";
-            if (world.mode == "survival") {
-                const auto alive = int(player.alive) + std::count_if(world.others.begin(), world.others.end(),
-                    [](const auto& other) { return other.alive; });
-                panel.hud = "SURVIVAL  /  ALIVE " + std::to_string(alive) + "  /  LV." + std::to_string(player.status.level);
-                if (player.status.level < 5) {
-                    panel.hud += "  " + std::to_string(player.status.absorbedSinceGrowth) + "/2";
-                }
-            } else if (world.mode == "color_paint") {
-                const auto& jellies = world.Jellies();
-                const auto total = std::count_if(jellies.begin(), jellies.end(),
-                    [](const auto& jelly) { return !jelly.IsConsumed(); });
-                panel.hud = "PAINT " + std::to_string(player.paintCount) + "/" + std::to_string(total) +
-                    "  /  SCORE " + std::to_string(player.status.score);
-            } else {
-                panel.hud = panel.title + "  /  " + world.mode + "  /  SCORE " + std::to_string(player.status.score);
-            }
-            if (player.clearRank) {
-                panel.hud = "CLEAR RANK " + std::to_string(player.clearRank);
-            } else if (!player.alive) {
-                panel.hud = player.respawnAtMs > world.elapsedMs ? "RESPAWNING" : "ELIMINATED";
-            } else if (player.shieldUntilMs > world.elapsedMs) {
-                panel.hud += "  SHIELD";
-            }
+            panel.hud = MakeOnlineHud(sessions.GetWorldView());
         }
     }
     button("back", transport ? "LEAVE" : "BACK");

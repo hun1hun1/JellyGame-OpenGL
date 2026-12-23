@@ -24,6 +24,7 @@ public:
     Screen GetScreen() const;
     bool HasWorld() const;
     bool PlaysGame() const { return GetScreen() == Screen::Game; }
+    bool ShowsMinimap() const;
     bool AcceptsGameInput() const;
     bool HitsHudButton(glm::vec2 point) const;
     void SetCaptureView(std::string_view view);

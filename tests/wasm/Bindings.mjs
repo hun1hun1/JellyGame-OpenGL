@@ -38,4 +38,8 @@ assert.equal(m._JellyDestroy(first), -1);
 assert.equal(m._JellyStart(second), -2);
 assert.equal(m._JellyExpireMovement(second), -2);
 assert.equal(m._JellyRemovePlayer(second), -2);
+for (const read of [m._JellyReadFrame, m._JellyReadSnapshot, m._JellyReadEvents, m._JellyIsEnded]) {
+    assert.equal(read(first), -1);
+    assert.equal(read(second), -2);
+}
 assert.equal(m._JellyDestroy(second), 0);

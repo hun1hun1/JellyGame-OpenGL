@@ -1,6 +1,8 @@
 #include "OnlineGame.h"
 #include "GameAudio.h"
 #include "GameUi.h"
+#include "MinimapPlacement.h"
+#include "ScreenLayout.h"
 
 #include <ixwebsocket/IXHttpServer.h>
 #include <ixwebsocket/IXNetSystem.h>
@@ -24,6 +26,127 @@ void Check(bool condition, const std::string& message)
 {
     if (!condition) {
         throw std::runtime_error(message);
+    }
+}
+
+void CheckHudData(const Json& play, const Json& recording)
+{
+    auto frame = ReadSnapshot(recording.at("snapshots").front());
+    frame.mode = "color_paint";
+    WorldView world;
+    world.ReadSnapshot(frame, "me", play);
+    auto& me = world.player;
+    auto& rival = world.others.at(0);
+    me.paintCount = 1;
+    me.status.score = 100;
+    rival.paintCount = 1;
+    me.name = "Zed";
+    rival.name = "amy";
+    auto hud = MakeOnlineHud(world);
+    Check(hud.stats == "PAINT 1/2  /  BEST 1  /  SCORE 100" && hud.rank == "RANK 2/2",
+        "Paint HUD missed the actual number of jellies or the name tie break");
+    rival.name = "ZED";
+    Check(MakeOnlineHud(world).rank == "RANK 1/2", "Equal names must follow host ID order");
+    me.paintCount = 0;
+    me.status.score = 0;
+    rival.paintCount = 2;
+    hud = MakeOnlineHud(world);
+    Check(hud.stats == "PAINT 0/2  /  BEST 2  /  SCORE 0" && hud.rank == "RANK 2/2", "Repaint left stale counts");
+
+    world.mode = "eat_battle";
+    me.kills = 2;
+    me.status.level = 2;
+    me.status.score = 1200;
+    rival.kills = 1;
+    rival.status.level = 4;
+    hud = MakeOnlineHud(world);
+    Check(hud.stats == "KILLS 2  /  LV.2  /  SCORE 1200" && hud.rank == "RANK 1/2", "Kill priority lost");
+    rival.kills = 2;
+    Check(MakeOnlineHud(world).rank == "RANK 2/2", "Battle level tie break missing");
+    rival.status.level = 2;
+    rival.status.score = 1201;
+    Check(MakeOnlineHud(world).rank == "RANK 2/2", "Battle score tie break missing");
+    rival.status.score = 1200;
+    Check(MakeOnlineHud(world).rank == "RANK 1/2", "Battle ID tie break missing");
+    me.alive = false;
+    me.respawnAtMs = 4000;
+    me.shieldUntilMs = 7500;
+    world.elapsedMs = 2999;
+    Check(MakeOnlineHud(world).objective == "RESPAWN IN 2S", "Respawn countdown rounded down");
+    world.elapsedMs = 4000;
+    me.alive = true;
+    Check(MakeOnlineHud(world).objective == "SHIELD 4S", "Spawn protection missing");
+    world.elapsedMs = 7500;
+    Check(MakeOnlineHud(world).objective == "GET THE MOST KILLS", "Expired protection still shown");
+
+    world.mode = "survival";
+    me.status.absorbedSinceGrowth = 1;
+    hud = MakeOnlineHud(world);
+    Check(hud.rank.empty() && hud.stats == "ALIVE 2/2  /  LV.2  1/2  /  SCORE 1200", "Growth progress missing");
+    me.status.level = 5;
+    Check(MakeOnlineHud(world).stats.find("LV.5  /  SCORE") != std::string::npos, "Growth past max level");
+    me.alive = false;
+    hud = MakeOnlineHud(world);
+    Check(hud.objective == "ELIMINATED" && hud.stats == "ALIVE 1/2  /  SPECTATING  /  SCORE 1200",
+        "Spectator lost the survivor count");
+
+    world.mode = "classic";
+    me.alive = true;
+    me.clearRank = 2;
+    hud = MakeOnlineHud(world);
+    Check(!hud.showClassicGoal && hud.rank == "CLEAR RANK 2" && hud.showMinimap, "Clear rank missing");
+    me.clearRank = 0;
+    hud = MakeOnlineHud(world);
+    Check(hud.showClassicGoal && hud.rank.empty() && hud.objective.empty(), "Stale rank on restart");
+}
+
+void CheckHudLayout(const std::vector<StageTen::Sprite>& sprites, const Json& map, bool showMap, bool touch)
+{
+    using namespace StageTen;
+    const auto verify = [&](const ScreenLayout& layout) {
+        const auto offset = [&](HudAnchor anchor) { return touch ? layout.HudOffset(anchor) : glm::vec2(0); };
+        const auto inBounds = [&](glm::vec2 first, glm::vec2 last) {
+            return glm::all(glm::greaterThanEqual(first, layout.safe.origin - 0.01f)) &&
+                glm::all(glm::lessThanEqual(last, layout.safe.origin + layout.safe.size + 0.01f));
+        };
+        const auto origin = glm::vec2(layout.UiRect()) * layout.surfaceSize + layout.ui.size * offset(HudAnchor::TopRight);
+        const auto placement = MinimapPlacement::Make(map, origin, layout.ui.size);
+        const auto center = glm::vec2(placement.center.x, layout.surfaceSize.y - placement.center.y);
+        const auto mapStart = center - placement.dimensions * 0.5f;
+        const auto mapEnd = center + placement.dimensions * 0.5f;
+        Check(!showMap || inBounds(mapStart, mapEnd), "Minimap outside safe area");
+        float timerEnd = 0, barStart = layout.surfaceSize.y;
+        for (const auto& sprite : sprites) {
+            const auto anchor = sprite.hudAnchor;
+            if (anchor == HudAnchor::None) {
+                continue;
+            }
+            const auto start = layout.ui.ToSurface(sprite.origin + offset(anchor) + glm::vec2(0, sprite.size.y));
+            const auto end = start + sprite.size * layout.ui.size;
+            Check(inBounds(start, end), "HUD outside safe area");
+            Check(!showMap || end.x <= mapStart.x || end.y <= mapStart.y || start.x >= mapEnd.x ||
+                start.y >= mapEnd.y, "HUD overlaps minimap");
+            if (anchor == HudAnchor::Top) {
+                if (!sprite.file.empty() && sprite.primitive == Primitive::Rectangle) {
+                    timerEnd = std::max(timerEnd, end.y);
+                } else {
+                    barStart = std::min(barStart, start.y);
+                }
+            }
+        }
+        Check(timerEnd > 0 && timerEnd < barStart && barStart < layout.surfaceSize.y, "Timer overlaps online stats");
+        if (touch && showMap) {
+            const auto jumpTop = layout.ui.ToSurface(jumpCenter + offset(HudAnchor::BottomRight) + jumpRadius);
+            Check(mapEnd.y < jumpTop.y, "Minimap overlaps jump control");
+        }
+    };
+    for (const glm::vec2 size : {glm::vec2(854, 480), glm::vec2(1024, 768), glm::vec2(1280, 720),
+            glm::vec2(1920, 1200), glm::vec2(2340, 1080), glm::vec2(2560, 1080), glm::vec2(3840, 1080)}) {
+        verify(ScreenLayout::Make(size, {{}, size}));
+    }
+    if (touch) {
+        verify(ScreenLayout::Make({2340, 1080}, {{81, 144}, {2115, 936}}, CanvasViewport{{81, 0}, {2259, 1080}}));
+        verify(ScreenLayout::Make({2340, 1080}, {{0, 0}, {2259, 1080}}));
     }
 }
 
@@ -54,7 +177,8 @@ void CheckUi(const ContentSource& content, const Json& play)
             return sprite.primitive == StageTen::Primitive::Glyph && sprite.uvRect.z > 0 && sprite.uvRect.z < 1;
         }), "No font atlas sprites");
         game.panel.playing = true;
-        game.panel.hud = "GUEST RELAY  /  CLASSIC  /  SCORE 0";
+        WorldView world;
+        game.panel.hud = MakeOnlineHud(world);
         ui.SyncOnline(game.panel, play.at("font"));
         StageTwo::Status status;
         status.targetType = static_cast<StageTwo::ColorType>(0);
@@ -67,11 +191,24 @@ void CheckUi(const ContentSource& content, const Json& play)
         Check(bar != hud.end() && std::any_of(bar, hud.end(), [](const auto& sprite) {
             return sprite.primitive == StageTen::Primitive::Glyph && sprite.hudAnchor == StageTen::HudAnchor::Top;
         }), "Online HUD missing its background or text");
-        game.panel.showClassicGoal = false;
-        const auto survivalHud = ui.Draw(status, false, glm::mat4(1), {}, glm::vec2(1));
-        const auto isGoal = [](const auto& sprite) { return sprite.hudAnchor == StageTen::HudAnchor::TopLeft; };
-        Check(std::any_of(hud.begin(), hud.end(), isGoal) &&
-            std::none_of(survivalHud.begin(), survivalHud.end(), isGoal), "Classic goal visibility ignored");
+        const auto goal = std::find_if(hud.begin(), hud.end(), [](const auto& sprite) {
+            return sprite.hudAnchor == StageTen::HudAnchor::TopLeft && !sprite.file.empty();
+        });
+        Check(goal != hud.end(), "Classic target missing");
+        for (const auto* mode : {"eat_battle", "survival", "color_paint", "classic"}) {
+            world.mode = mode;
+            game.panel.hud = MakeOnlineHud(world);
+            const auto draw = ui.Draw(status, true, glm::mat4(1), {}, glm::vec2(1));
+            const bool classic = world.mode == "classic";
+            Check(std::any_of(draw.begin(), draw.end(), [&](const auto& sprite) {
+                return sprite.file == goal->file;
+            }) == classic, "Classic goal leaked across modes");
+            Check(std::any_of(draw.begin(), draw.end(), [](const auto& sprite) {
+                return sprite.hudAnchor == StageTen::HudAnchor::TopLeft && sprite.primitive == StageTen::Primitive::Glyph;
+            }) != classic, "Mode objective visibility incorrect");
+            Check(ui.ShowsMinimap() == (world.mode != "survival"), "Incorrect minimap visibility");
+            CheckHudLayout(draw, play.at("visual").at("minimap"), ui.ShowsMinimap(), touch);
+        }
         sync();
         click({0.38f, 0.2f});
         Check(game.panel.detail.empty(), "Address clear button failed");
@@ -272,15 +409,15 @@ void Round(const ContentSource& content, const Json& scene, Json config, const s
     OnlineGame a(host, content), b(guest, content);
     auto now = Clock::now();
     StageTwo::Input input;
-    bool graphics = false, unfocused = false;
+    bool hostGraphics = false, guestGraphics = false, unfocused = false;
     const auto step = [&] {
         room.Pump();
         if (unfocused) {
-            a.UpdateUnfocused(now, true);
+            a.UpdateUnfocused(now, hostGraphics);
         } else {
-            a.Update(now, {}, true, {});
+            a.Update(now, {}, hostGraphics, {});
         }
-        b.Update(now, input, graphics, {});
+        b.Update(now, input, guestGraphics, {});
         input.jump = false;
         std::this_thread::sleep_for(2ms);
     };
@@ -337,9 +474,16 @@ void Round(const ContentSource& content, const Json& scene, Json config, const s
     Check(room.loaded.empty(), "Ready before commit");
     route.update({{"playerId", "guest"}, {"route", "Direct"}});
     room.Both(route);
+    unfocused = true;
+    for (int i = 0; i < 10; ++i) {
+        step();
+    }
+    Check(room.loaded.empty(), "Background host ready before GPU assets");
+    unfocused = false;
+    hostGraphics = true;
     until([&] { return room.loaded.count("host"); }, "Host not ready");
     Check(!room.loaded.count("guest"), "Ready before GPU assets");
-    graphics = true;
+    guestGraphics = true;
     until([&] { return room.loaded.size() == 2; }, "Guest not ready");
 
     auto start = common;
@@ -355,14 +499,18 @@ void Round(const ContentSource& content, const Json& scene, Json config, const s
     Check(!a.LastReceipt().count && firstReceipt.count > 0 && firstReceipt.route == Route::Direct &&
         firstReceipt.received != TimePoint{}, "Missing direct snapshot timing or host counted incoming states");
     for (const auto* panel : {&a.panel, &b.panel}) {
+        const auto& hud = panel->hud;
+        Check(hud.showClassicGoal == (mode == "classic") && hud.showMinimap == (mode != "survival"),
+            "Incorrect online goal or minimap");
+        Check(hud.stats.find("SCORE ") != std::string::npos, "Missing own score");
         if (mode == "survival") {
-            Check(!panel->showClassicGoal && panel->hud.find("ALIVE ") != std::string::npos,
-                "Survival did not show the alive count");
+            Check(hud.stats.find("ALIVE 3/3") == 0 && hud.rank.empty(), "Survival alive count missing");
         } else if (mode == "color_paint") {
-            Check(!panel->showClassicGoal && panel->hud.find("PAINT ") == 0 &&
-                panel->hud.find("SCORE ") != std::string::npos, "Paint count or score missing");
+            Check(hud.stats.find("PAINT ") == 0 && hud.rank.find("/3") != std::string::npos, "Paint rank missing");
+        } else if (mode == "eat_battle") {
+            Check(hud.stats.find("KILLS ") == 0 && hud.rank.find("/3") != std::string::npos, "Battle rank missing");
         } else {
-            Check(panel->showClassicGoal, "Unexpected classic HUD change");
+            Check(hud.rank.empty(), "Premature clear rank");
         }
     }
     input.axes = {1, 0};
@@ -381,6 +529,9 @@ void Round(const ContentSource& content, const Json& scene, Json config, const s
     route.update({{"routeVersion", 2}, {"route", "Relay"}});
     room.Send("guest", route);
     until([&] { return room.requests == 1; }, "Disconnect not observed");
+    for (const auto& other : guest.GetWorldView().others) {
+        Check(other.displayPosition == other.position, "Direct display history survived relay commit");
+    }
     room.relayed = true;
     room.Send("host", route);
     room.Both(route);
@@ -407,6 +558,8 @@ void Round(const ContentSource& content, const Json& scene, Json config, const s
     step();
     until([&] { return room.result && b.panel.title == "RESULTS"; }, "Missing final result");
     unfocused = false;
+    Check(b.panel.hud.stats.empty() && b.panel.hud.rank.empty() && !b.panel.hud.showMinimap,
+        "Gameplay HUD survived the result transition");
     if (mode == "color_paint") {
         const auto& standings = room.result->standings;
         const auto it = std::find_if(standings.begin(), standings.end(), [](const auto& entry) {
@@ -537,6 +690,7 @@ int main(int argc, char** argv)
         Check((argc == 3 || argc == 5) && ix::initNetSystem(), "Expected content and fixtures");
         const ContentSource content{std::filesystem::u8path(argv[1])};
         const auto play = content.ReadJson("play.json");
+        CheckHudData(play, StageAsset::ReadJson(std::filesystem::u8path(argv[2]) / "playback.json"));
         CheckUi(content, play);
         const auto config = StageAsset::ReadJson(std::filesystem::u8path(argv[2]) / "protocol.json").at("config");
         for (const std::string mode : {"classic", "survival", "color_paint", "eat_battle"}) {

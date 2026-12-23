@@ -187,6 +187,24 @@ void InputRecovery::Resume(const JellyCore::PlayerState& player)
 {
     lastSequence = player.lastSequence;
     retry = player.lastJumpId < jumpId;
+    observedSnapshots = 0;
+}
+
+bool InputRecovery::DirectInputStalled(Counter acknowledged, Counter snapshots, TimePoint now)
+{
+    // Check only continuous sends and fresh snapshots. A silent socket has its own timeout.
+    const bool fresh = snapshots != observedSnapshots;
+    if (!observedSnapshots || acknowledged != observedSequence || now - lastSend >= 300ms ||
+        now - lastSnapshot >= 300ms) {
+        lastProgress = now;
+    }
+    lastSend = now;
+    if (fresh) {
+        lastSnapshot = now;
+        observedSnapshots = snapshots;
+        observedSequence = acknowledged;
+    }
+    return fresh && now - lastProgress >= 1s;
 }
 
 bool InputRecovery::Prepare(JellyCore::PlayerInput& input, TimePoint now)

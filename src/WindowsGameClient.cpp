@@ -413,10 +413,55 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
     float sceneTime = capture.empty() ? 0.0f : 2.0f;
     const bool defaultProjection = !stageFour || scene.at("visual").value("orthographic", true);
     bool orthographic = defaultProjection && viewName != L"perspective", previewLens = viewName == L"lens";
+#ifdef JELLYGAME_MULTIPLAYER
+    // The first world render resolves materials, uploads mipmaps and allocates the main and bloom targets.
+    // Do that behind the loading screen, before either host or guest can send world_ready.
+    bool worldPrepared = false;
+    const auto prepareWorld = [&](int width, int height) {
+        std::vector<StageFour::Item> items;
+        items.reserve(terrain.size() + jellyDraws.size() + spawnedDraws.size() + 1);
+        for (const auto& item : terrain) {
+            items.push_back({item.source, item.draw.mesh.get(), item.draw.model, std::nullopt});
+        }
+        for (const auto* draws : {&jellyDraws, &spawnedDraws}) {
+            for (const auto& item : *draws) {
+                items.push_back({item.source, item.draw.mesh.get(), item.draw.model, std::nullopt});
+            }
+        }
+        items.push_back({&scene.at("player"), player.mesh.get(), player.model, glm::vec3(1)});
+        const auto camera = spawn + UnitySpace::ConvertVector(Vec3(scene.at("cameraOffset")));
+        const auto view = glm::inverse(UnitySpace::MakeTransform(camera,
+            UnitySpace::ConvertRotation(Rotation(scene.at("cameraRotation"))), glm::vec3(1)));
+        const float size = scene.at("cameraSize");
+        const float halfWidth = size * width / height;
+        const auto projection = glm::ortho(-halfWidth, halfWidth, -size, size,
+            scene.at("cameraNear").get<float>(), scene.at("cameraFar").get<float>());
+        passes->Render(items, {view, projection, camera, spawn, spawnRotation, glm::vec3(1),
+            0, 0, orthographic, false, false, previewLens}, width, height);
+        // Finish this one hidden frame only. The next UI draw clears the back buffer before swapping.
+        glFinish();
+        passes->ResetCamera();
+        if (glGetError() != GL_NO_ERROR) {
+            throw std::runtime_error("OpenGL world preparation failed");
+        }
+    };
+    using Clock = std::chrono::steady_clock;
+    const auto microseconds = [](Clock::duration duration) {
+        return static_cast<std::size_t>(std::chrono::duration_cast<std::chrono::microseconds>(duration).count());
+    };
+    bool firstOnlineDraw = false;
+#endif
     while (!platform.ShouldClose()) {
+#ifdef JELLYGAME_MULTIPLAYER
+        const auto frameStart = Clock::now();
+        Clock::duration onlineTime{};
+#endif
         platform.PollEvents();
         if (onlineActive && background != !platform.IsFocused()) {
             background = !platform.IsFocused();
+            if (report) {
+                report("Online.Focus", !background);
+            }
             presentation->SetSuspended(background);
             platform.DiscardInput();
         }
@@ -474,14 +519,17 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
 #ifdef JELLYGAME_MULTIPLAYER
             if (online) {
                 const bool wasPlaying = online->panel.playing;
+                const auto updateStart = Clock::now();
                 if (background) {
-                    online->UpdateUnfocused(std::chrono::steady_clock::now(), true);
+                    online->UpdateUnfocused(updateStart, worldPrepared);
                 } else {
-                    online->Update(std::chrono::steady_clock::now(), frameInput.game, true, onEvent);
+                    online->Update(updateStart, frameInput.game, worldPrepared, onEvent);
                 }
+                onlineTime = Clock::now() - updateStart;
                 presentation->SyncOnline(online->panel, scene.at("font"));
                 onlineActive = online->panel.active;
                 if (!wasPlaying && online->panel.playing) {
+                    firstOnlineDraw = true;
                     passes->ResetCamera();
                     playerVisual->Reset();
                     sceneTime = 0;
@@ -546,6 +594,28 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
         const auto framebufferSize = platform.FramebufferSize();
         const auto width = framebufferSize.x;
         const auto height = framebufferSize.y;
+#ifdef JELLYGAME_MULTIPLAYER
+        if (online && online->panel.loading && !worldPrepared && width > 0 && height > 0) {
+            // Present the loading panel first. Never swap the preparation render onto the screen.
+            if (!background) {
+                presentation->Draw(program, status, width, height, glm::mat4(1), glm::vec3(0), false);
+                platform.Present();
+            }
+            const auto prepareStart = Clock::now();
+            try {
+                prepareWorld(width, height);
+                worldPrepared = true;
+            } catch (const std::exception& error) {
+                std::cerr << error.what() << '\n';
+                online->LoadFailed();
+            }
+            if (report) {
+                report("Online.PrepareUs", microseconds(Clock::now() - prepareStart));
+            }
+            platform.ResetFrameTime();
+            continue;
+        }
+#endif
         if (width <= 0 || height <= 0 || background) {
             if (onlineActive) {
                 platform.WaitNetworkFrame();
@@ -563,6 +633,9 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
             platform.Present();
             continue;
         }
+#ifdef JELLYGAME_MULTIPLAYER
+        const auto drawStart = Clock::now();
+#endif
         const float aspect = static_cast<float>(width) / height;
         const float size = comparison != nullptr ? comparison->at("size").get<float>() : world.CameraSize();
         const auto playerPosition = comparison != nullptr ? UnitySpace::ConvertVector(Vec3(comparison->at("position"))) :
@@ -606,7 +679,12 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
             const auto& item = terrain.at(tileVisual->index);
             for (const auto& tile : world.tiles) {
                 if (const auto instance = tileVisual->Sample(tile, world.elapsedMs)) {
-                    submit(item.draw, *item.source, *item.draw.mesh, instance->model, instance->tint);
+                    if (passes) {
+                        items.push_back({item.source, item.draw.mesh.get(), instance->model, {}, instance->flash});
+                    } else {
+                        const auto tint = glm::mix(glm::vec3(1), glm::vec3(1, 0.14f, 0.16f), instance->flash);
+                        submit(item.draw, *item.source, *item.draw.mesh, instance->model, tint);
+                    }
                 }
             }
         }
@@ -645,7 +723,7 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
                 const auto& jelly = jellies[index];
                 if (!jelly.IsConsumed()) {
                     const auto& visual = jelly.visualTemplate >= 0 ? spawnedDraws.at(jelly.visualTemplate) : jellyDraws.at(index);
-                    const auto rotation = wholeMap ? jelly.rotation : glm::quat(1, 0, 0, 0);
+                    const auto rotation = (wholeMap || !world.tiles.empty()) ? jelly.rotation : glm::quat(1, 0, 0, 0);
                     auto mesh = visual.draw.mesh;
                     if (jelly.walking && visual.motion != nullptr && !visual.motion->is_null()) {
                         if (auto animated = AnimatedMesh(graphics, *visual.motion, jelly.walkTime, true)) {
@@ -656,9 +734,7 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
                     const auto model = world.JellyModel(pose, visual.start, visual.draw.model, mesh->boundsMin, mesh->boundsMax);
                     const auto color = static_cast<std::size_t>(jelly.type);
                     const auto tint = color < 6 ? glm::vec3(world.goalColors.at(color)) / 255.0f : glm::vec3(1);
-                    const auto painted = world.tints.find(jelly.id);
-                    submit(visual.draw, *visual.source, *mesh, model,
-                        painted != world.tints.end() ? std::optional{painted->second} : std::nullopt,
+                    submit(visual.draw, *visual.source, *mesh, model, world.JellyTint(jelly),
                         glm::mix(glm::vec3(1), tint, 0.72f));
                 }
             }
@@ -686,7 +762,7 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
             if (!other.alive) {
                 continue;
             }
-            const auto pose = UnitySpace::MakeTransform(other.position, other.rotation,
+            const auto pose = UnitySpace::MakeTransform(other.displayPosition, other.rotation,
                 glm::vec3(other.status.modelScale)) * childModel;
             submit(player, scene.at("player"), *player.mesh, pose, glm::vec3(other.status.renderedColor) / 255.0f);
         }
@@ -697,7 +773,8 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
             const float time = comparison != nullptr ? comparison->value("shaderTime", 0.0f) : sceneTime;
             passes->Render(items, {view, projection, cameraPosition, playerPosition, playerRotation, playerColor, time, delta,
                 orthographic, comparison != nullptr, comparison != nullptr && viewName != L"start", previewLens,
-                presentation && !presentation->ShowsMinimap(), !world.tiles.empty()}, width, height);
+                presentation && !presentation->ShowsMinimap(), world.tiles.empty() ? nullptr : &world,
+                world.mode == "color_paint", onlineActive}, width, height);
         }
 
         if (presentation) {
@@ -723,7 +800,23 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
             }
             return 0;
         }
+#ifdef JELLYGAME_MULTIPLAYER
+        const auto swapStart = Clock::now();
+#endif
         platform.Present();
+#ifdef JELLYGAME_MULTIPLAYER
+        if (onlineActive && report) {
+            const auto end = Clock::now();
+            if (firstOnlineDraw || end - frameStart >= std::chrono::milliseconds(100)) {
+                report(firstOnlineDraw ? "Online.FirstDrawTick" : "Online.SlowTick", world.tick);
+                report("Online.UpdateUs", microseconds(onlineTime));
+                report("Online.DrawUs", microseconds(swapStart - drawStart));
+                report("Online.SwapUs", microseconds(end - swapStart));
+                report("Online.FrameUs", microseconds(end - frameStart));
+            }
+            firstOnlineDraw = false;
+        }
+#endif
     }
     return 0;
 }

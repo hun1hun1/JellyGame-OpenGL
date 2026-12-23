@@ -26,7 +26,20 @@ function p95(values) {
     return +values[Math.ceil(values.length * .95) - 1].toFixed(3);
 }
 
-function report(group) {
+function routeChange(prev, row) {
+    if (!prev || row.role !== 'guest' || prev.role !== row.role || prev.mode !== row.mode ||
+        prev.segment !== row.segment || +row.frame !== +prev.frame + 1 ||
+        !prev.route || !row.route || prev.route === row.route || !prev.count || row.count <= prev.count) {
+        return null;
+    }
+    // The receipt records only the last complete snapshot applied in a frame.
+    const count = row.count - prev.count;
+    const gap = number(row.arrival_ms) - number(prev.arrival_ms);
+    return {from:prev.route, to:row.route, frame:+row.frame, snapshots:count,
+        arrivalGapMs:count === 1 && gap >= 0 ? +gap.toFixed(3) : null};
+}
+
+function report(group, previous) {
     const {segment, mode, role, route, scale} = group[0];
     const intervals = group.map(row => row.duration);
     const arrivals = [], queued = [];
@@ -54,7 +67,8 @@ function report(group) {
         swapWaitP95: p95(group.map(row => row.wait)),
         onlineUpdateP95: p95(group.flatMap(row => row.update ?? [])),
         repeatedTickPairs: repeated, adjacentPairs: group.length - 1,
-        arrivalIntervals: arrivals.length, arrivalP95: p95(arrivals), queueP95: p95(queued), batched
+        arrivalIntervals: arrivals.length, arrivalP95: p95(arrivals), queueP95: p95(queued), batched,
+        routeChange: routeChange(previous, group[0])
     };
 }
 
@@ -90,7 +104,7 @@ function analyzeOnline(frames, online, details) {
         prev = sample;
     }
     if (!groups.length) throw Error('No online frames. Enable PERF during multiplayer gameplay.');
-    return groups.map(report);
+    return groups.map((group, i) => report(group, groups[i-1]?.at(-1)));
 }
 
 if (require.main === module) {

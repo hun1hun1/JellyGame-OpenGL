@@ -30,6 +30,15 @@ struct Instance {
         return static_cast<int>(error);
     }
 
+    Json ConsumeEvents()
+    {
+        auto events = Json::array();
+        for (const auto& event : core->ConsumeEvents()) {
+            events.push_back(Encode(event));
+        }
+        return events;
+    }
+
     std::string ReadPlayerId() const
     {
         auto id = Json::parse(input).at("playerId").get<std::string>();
@@ -101,6 +110,17 @@ int Call(int handle, Operation operation)
     } catch (const std::exception& error) {
         return instance.Fail(Error::RuntimeFailure, error.what());
     }
+}
+
+template<class Operation>
+int ReadMatch(int handle, Operation operation)
+{
+    return Call(handle, [operation](Instance& instance) {
+        if (!instance.core || (!instance.core->IsPlaying() && !instance.core->IsEnded())) {
+            return instance.Fail(Error::WrongState, "No started match");
+        }
+        return operation(instance);
+    });
 }
 }
 
@@ -232,16 +252,35 @@ EMSCRIPTEN_KEEPALIVE int JellyStep(int handle, int ticks)
 
 EMSCRIPTEN_KEEPALIVE int JellyReadFrame(int handle)
 {
-    return Call(handle, [](Instance& instance) {
-        if (!instance.core || (!instance.core->IsPlaying() && !instance.core->IsEnded())) {
-            return instance.Fail(Error::WrongState, "No started match");
-        }
-        Json frame = {{"snapshot", Encode(instance.core->GetSnapshot())}, {"events", Json::array()}};
-        for (const auto& event : instance.core->ConsumeEvents()) {
-            frame["events"].push_back(Encode(event));
-        }
+    return ReadMatch(handle, [](Instance& instance) {
+        Json frame;
+        frame["snapshot"] = Encode(instance.core->GetSnapshot());
+        frame["events"] = instance.ConsumeEvents();
         instance.output = frame.dump();
         return 0;
+    });
+}
+
+EMSCRIPTEN_KEEPALIVE int JellyReadSnapshot(int handle)
+{
+    return ReadMatch(handle, [](Instance& instance) {
+        instance.output = Encode(instance.core->GetSnapshot()).dump();
+        return 0;
+    });
+}
+
+EMSCRIPTEN_KEEPALIVE int JellyReadEvents(int handle)
+{
+    return ReadMatch(handle, [](Instance& instance) {
+        instance.output = instance.ConsumeEvents().dump();
+        return 0;
+    });
+}
+
+EMSCRIPTEN_KEEPALIVE int JellyIsEnded(int handle)
+{
+    return ReadMatch(handle, [](const Instance& instance) {
+        return instance.core->IsEnded() ? 1 : 0;
     });
 }
 

@@ -21,7 +21,7 @@ public:
     bool HasWorld() const;
     bool PlaysGame() const { return GetScreen() == Screen::Game; }
     bool AcceptsGameInput() const;
-    bool ShowsMinimap() const { return PlaysGame(); }
+    bool ShowsMinimap() const;
     void SetCaptureView(std::wstring_view view);
     static void Verify(const std::filesystem::path& root, const StageAsset::Json& scene,
         const StageTwo::EventSink& report);

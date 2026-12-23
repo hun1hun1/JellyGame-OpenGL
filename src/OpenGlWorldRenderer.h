@@ -4,12 +4,17 @@
 
 #include <optional>
 
+namespace StageFive {
+class WorldView;
+}
+
 namespace StageFour {
 struct Item {
     const StageAsset::Json* source;
     const StageRender::MeshBuffer* mesh;
     glm::mat4 model;
     std::optional<glm::vec3> tint;
+    float tileFlash = -1;
 };
 
 struct Frame {
@@ -18,7 +23,10 @@ struct Frame {
     glm::quat rotation;
     glm::vec3 playerColor;
     float time, delta;
-    bool orthographic, comparison, originalColors, previewLens, hideMinimap = false, survival = false;
+    bool orthographic, comparison, originalColors, previewLens, hideMinimap = false;
+    const StageFive::WorldView* survival = nullptr;
+    bool paint = false;
+    bool fitMinimapToUi = false;
 };
 
 class Passes {

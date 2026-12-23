@@ -1,6 +1,6 @@
 # JellyPang 통합 웹 개발 가이드
 
-2026-12-23 · 호스트 확장판 · WASM 9-4 · JellyPang `4b6711d` · JellyGame-OpenGL-Server- `9d95dee` · 코어 v1 · 맵 `stage9`
+2026-12-23 · 호스트 확장판 · WASM 9-7 · JellyPang `4b6711d` · JellyGame-OpenGL-Server- `9d95dee` · 코어 v1 · 맵 `stage9`
 
 **웹 코드는 `JellyPang/JellyGameWeb-main/`에서 개발합니다.** 먼저 3절의 재생 파일을 표시하고 전달 ZIP에서 웹 호스트 시험을 실행합니다. 첫 연동 목표는 웹 두 명 중 한 명만 WASM 판정을 맡아 클래식 경기와 재경기를 끝내는 것입니다. 서버의 분산 중계 구현을 기다리는 동안 이 두 작업을 병행할 수 있습니다.
 
@@ -34,17 +34,30 @@
 
 ### 두 담당자가 같은 예제로 확인하는 방법
 
-각 전달 ZIP을 풀면 `wasm-host-lab/`에 모의 중계 `Relay.cjs`, 참가자 `Client.mjs`, 판정 워커 `HostWorker.mjs`, 9단계 WASM과 콘텐츠 35개, `reports/`가 있습니다. 이 폴더에서 Node.js와 Firefox로 실행합니다. `ws` 8.x가 없으면 이 폴더에서 `npm install --no-save --no-package-lock ws@8`로 준비합니다. 필요하면 `FIREFOX` 환경 변수에 실행 파일 경로를 지정합니다.
+각 전달 ZIP을 풀면 `wasm-host-lab/`에 모의 중계 `Relay.cjs`, 참가자 `Client.mjs`, 판정 워커 `HostWorker.mjs`, 9단계 WASM과 콘텐츠 35개, `reports/`가 있습니다. 이 폴더에서 Node.js와 Firefox로 실행합니다. 압축 시험에는 `deflate`를 지원하는 `CompressionStream`과 `DecompressionStream`이 필요합니다. Node.js 18.19.1과 Firefox 162.0에서 확인했습니다. `ws` 8.x가 없으면 이 폴더에서 `npm install --no-save --no-package-lock ws@8`로 준비합니다. 필요하면 `FIREFOX` 환경 변수에 실행 파일 경로를 지정합니다.
 
 ```sh
 node Relay.cjs 2
 node Relay.cjs 4
 node Relay.cjs 4 controls
+node Relay.cjs 4 gap
+node Relay.cjs 4 legacy
+node Relay.cjs 4 corrupt
+node Relay.cjs 4 plain
+node Relay.cjs 4 long
+node WorldCompressionTest.mjs
+node WorldDeltaTest.mjs --long
 ```
+
+변경분과 압축 형식은 동봉한 `wasm-host-lab/README.md`의 9-6절과 9-7절에 있습니다.
+
+`4 corrupt`는 p2가 손상된 압축 본문을 받고 전체 상태를 한 번 요청해 복구하는지 확인합니다. `4 plain`은 한 명이 압축을 지원하지 않아 `compressed=0`이고 변경분은 유지됩니다. `WorldCompressionTest.mjs`는 zlib 호환성, 크기 제한, 잘못된 헤더와 본문을 검사합니다. `reports/s22-compression.json`은 S22 한 대의 4인 150초 모의 중계 기록입니다.
+
+`4 gap`은 p2에게 가는 변경분 하나를 생략합니다. `requests=1`과 다음 전체 상태의 `recoveryTick`을 확인합니다. `4 legacy`는 한 브라우저가 지원을 선언하지 않아 `deltas=0`이 되어야 합니다. `4 long`은 150초 동안 7,500틱과 상태 3,001개를 검사합니다. `WorldDeltaTest.mjs --long`은 동일 입력으로 생성한 각 상태를 기존 전체 JSON과 대조합니다. 결과는 `reports/delta-long.json`과 `reports/result-4-long.json`에 있습니다.
 
 `4 controls`는 30틱부터 p3의 입력 중계를 끊고 80틱부터 p4의 퇴장을 두 번 알립니다. p3의 마지막 입력 순번이 보존되고 이동이 멈추는지, p4가 명단과 순위에서 빠지고 남은 세 명의 결과가 일치하는지 확인합니다. `reports/result-4-controls.json`에 예시가 있습니다.
 
-Firefox 한 인스턴스의 독립된 iframe을 사용하는 3초 클래식 시험입니다. 두 경우 모두 `workers=1`, `states=61`, `tick=150`, `allReportsMatch=true`를 확인합니다. 이 예제는 첫 접속자를 지정하고 투표·후보 선별·정밀 시계 보정·대형 메시지 분할을 생략합니다. 실제 C++ 서버와의 접속, WebGL 및 실기기 장시간 검증은 별도 인수 항목입니다.
+Firefox 한 인스턴스의 독립된 iframe을 사용하는 3초 클래식 시험입니다. 기본 2인·4인 경기에서 `workers=1`, `states=61`, `tick=150`, `allReportsMatch=true`를 확인합니다. 이 예제는 첫 접속자를 지정하고 투표·후보 선별·정밀 시계 보정·대형 메시지 분할을 생략합니다. 실제 C++ 서버와의 접속, WebGL 및 실기기 장시간 검증은 별도 인수 항목입니다.
 
 ## 1. JellyPang 기존 방 실행과 C++ 시험 주소 설정
 
@@ -204,11 +217,13 @@ const drawByJellyId = new Map(
 
 ### 웹 두 명의 공통 송수신 예시
 
+이 예시는 서버와 웹 참가자 모두 변경분과 압축 버전 1을 지원하는 경우입니다. 압축을 지원하지 않으면 `worldCompressionVersion`을 빼고, 변경분을 지원하지 않으면 두 필드를 모두 뺍니다. 서버가 방 전체에 확정한 값만 적용합니다.
+
 아래 순서는 확장안의 `/ws/jelly` 최상위 JSON 예시입니다. 첫 줄은 p1 후보의 입장, 둘째 줄은 서버가 전원에게 보낸 배정, 셋째 줄은 p2와 p1 양쪽에 보낸 경로 확정입니다. 다음은 각자 보낸 준비 응답의 예, 서버의 시작 승인, p2의 입력, 서버가 p1에게 중계한 입력입니다. 실제로는 `welcome.playerId`를 받은 다음 준비·투표를 거치며 각 메시지를 해당 단계에만 보냅니다.
 
 ```jsonl
-{"type":"join","room":"server-1","nickname":"Blue","clientType":"game","platform":"web","hostProtocol":1,"mapVersion":"stage9","canHost":false,"canHostWasm":true,"wasmApiVersion":1}
-{"type":"host_assigned","room":"server-1","roomId":"server-1","matchId":"server-1-17","hostGeneration":17,"hostKind":"web_wasm","hostId":"p1","players":[{"id":"p1","name":"Blue"},{"id":"p2","name":"Red"}],"config":{"version":1,"type":"match_config","matchId":"server-1-17","mapVersion":"stage9","rulesVersion":"classic-1","mode":"classic","seed":47,"targetType":0,"targetLevel":4,"limitSeconds":150,"fixedSeconds":0.019999992102384567}}
+{"type":"join","room":"server-1","nickname":"Blue","clientType":"game","platform":"web","hostProtocol":1,"mapVersion":"stage9","canHost":false,"canHostWasm":true,"wasmApiVersion":1,"worldDeltaVersion":1,"worldCompressionVersion":1}
+{"type":"host_assigned","room":"server-1","roomId":"server-1","matchId":"server-1-17","hostGeneration":17,"hostKind":"web_wasm","hostId":"p1","worldDeltaVersion":1,"worldCompressionVersion":1,"players":[{"id":"p1","name":"Blue"},{"id":"p2","name":"Red"}],"config":{"version":1,"type":"match_config","matchId":"server-1-17","mapVersion":"stage9","rulesVersion":"classic-1","mode":"classic","seed":47,"targetType":0,"targetLevel":4,"limitSeconds":150,"fixedSeconds":0.019999992102384567}}
 {"type":"route_commit","matchId":"server-1-17","hostGeneration":17,"playerId":"p2","route":"Relay","routeVersion":1}
 {"type":"world_ready","matchId":"server-1-17","hostGeneration":17,"mapVersion":"stage9","rulesVersion":"classic-1","assetsReady":true,"routesReady":true}
 {"type":"match_start","version":1,"matchId":"server-1-17","hostGeneration":17,"serverTimeMs":10000,"startAtMs":13400}
@@ -216,7 +231,7 @@ const drawByJellyId = new Map(
 {"version":1,"type":"player_input","matchId":"server-1-17","hostGeneration":17,"routeVersion":1,"senderId":"p2","sequence":1,"moveX":1,"moveY":0,"jumpPressed":true,"jumpId":1}
 ```
 
-- `canHost`는 앱 호스트 자격 선언입니다. 웹은 항상 `false`입니다. 웹이 워커 실행 후보일 때만 `canHostWasm=true`와 지원하는 `wasmApiVersion`을 보냅니다. 미지원 웹은 `canHostWasm=false`로 게스트로 참여할 수 있습니다. ABI v1의 초기 빌드에는 호스트 제어 함수가 없습니다. 두 함수가 있는 배포본만 후보로 허용하고, 워커에서 `core.supportsHostControls === true`를 확인합니다. 서버는 플랫폼·빌드·맵·규칙과 자격을 확인합니다. 과거 앱의 플랫폼 필드 누락은 확인된 앱 빌드의 호환 경로에서만 처리합니다.
+- `canHost`는 앱 호스트 자격 선언입니다. 웹은 항상 `false`입니다. 웹이 워커 실행 후보일 때만 `canHostWasm=true`와 지원하는 `wasmApiVersion`을 보냅니다. 미지원 웹은 `canHostWasm=false`로 게스트로 참여할 수 있습니다. 같은 ABI v1에도 기능 차이가 있습니다. 동봉한 9-5 워커는 `core.supportsHostControls`와 `core.supportsSplitRead`가 모두 참일 때 실행합니다. 이 검사는 웹에서 수행하며 입장 메시지의 필드와 버전은 유지합니다. 서버는 플랫폼·빌드·맵·규칙과 자격을 확인합니다. 과거 앱의 플랫폼 필드 누락은 확인된 앱 빌드의 호환 경로에서만 처리합니다.
 - p2는 자기 경로 하나, p1은 모든 게스트의 경로와 WASM 월드 초기화를 확인합니다. p1 자신에 대한 `route_commit`은 없습니다. 호스트의 `world_ready`도 참가자 한 명의 준비로 셉니다. `host_ready`는 전용 자식 IPC에만 사용합니다.
 - p1은 자기 입력을 워커에 한 번만 넣습니다. p2의 `senderId`는 서버가 소켓 소유자로 결정합니다. p1은 상태·이벤트 공통 본문에 `hostGeneration`을 붙여 한 번만 올립니다. 서버가 수신자별 `routeVersion`을 붙여 게스트에게만 보냅니다. p1 화면은 워커 출력을 사용합니다.
 - 마지막 `world_snapshot.result`와 별도로 지정 호스트가 최상위 `match_result`를 제출합니다. 서버는 현재 권한, 명단·세대·틱·순위를 확인해 경기당 한 번 확정하고 호스트 포함 전원에게 공지합니다. 판정자가 아닌 연결에서 보낸 결과는 거절합니다.
@@ -239,18 +254,28 @@ const ownsWorld = assignment.hostKind === "web_wasm"
 
 위 조건과 현재 경기·세대 검사를 모두 통과한 연결만 판정 워커를 생성합니다. `app`, `dedicated`, 다른 브라우저가 호스트인 `web_wasm` 방에서는 코어를 내려받거나 초기화할 필요가 없습니다.
 
-1. 전달본 `wasm-host-lab/`에서 `JellyCore.mjs`, `JellyGameWasm.mjs`, `JellyGameWasm.wasm`, `content-manifest.txt`, `content/`를 예를 들어 `public/mp/wasm/`에 배치합니다. 라이선스 고지를 유지합니다. 기존 WebGL용 `public/content/`를 덮어쓰지 않습니다. `Relay.cjs`는 로컬 시험 도구입니다.
-2. `HostWorker.mjs`의 `prepare`처럼 `loadJellyCore()` 후 `core.supportsHostControls`를 확인하고 `core.createHost()`로 실시간 월드를 만듭니다. 지원하지 않으면 `world_failed`로 알립니다. `application/wasm`을 확인하고 경로 조각마다 `encodeURIComponent`를 적용합니다. `putAsset`에 원래 상대 경로로 35개를 주입한 뒤 `initialize({config, participants: players})`를 호출합니다. 워커 로드만으로 준비 완료를 알리지 않습니다.
+1. 전달본 `wasm-host-lab/`에서 `WorldDelta.mjs`, `WorldCompression.mjs`, `JellyCore.mjs`, `JellyGameWasm.mjs`, `JellyGameWasm.wasm`, `content-manifest.txt`, `content/`를 예를 들어 `public/mp/wasm/`에 배치합니다. 라이선스 고지를 유지합니다. 기존 WebGL용 `public/content/`를 덮어쓰지 않습니다. `Relay.cjs`는 로컬 시험 도구입니다.
+2. `HostWorker.mjs`의 `prepare`처럼 `loadJellyCore()` 후 `core.supportsHostControls && core.supportsSplitRead`를 확인하고 `core.createHost()`로 실시간 월드를 만듭니다. 지원하지 않으면 `world_failed`로 알립니다. `application/wasm`을 확인하고 경로 조각마다 `encodeURIComponent`를 적용합니다. `putAsset`에 원래 상대 경로로 35개를 주입한 뒤 `initialize({config, participants: players})`를 호출합니다. 워커 로드만으로 준비 완료를 알리지 않습니다.
 3. 승인 시각에 `start()`를 한 번 호출하고 틱 0을 내보냅니다. 단조 시계로 `config.fixedSeconds`마다 `step(1)`을 진행합니다. 화면의 `requestAnimationFrame` 빈도에 판정 속도를 맞추지 않습니다. 긴 정지 뒤 밀린 틱을 무한히 실행하지 말고 중단을 알립니다.
-4. 호스트 조작은 `submit(localPlayerId, input)`으로, 서버가 확인한 게스트 입력은 `submit(senderId, input)`으로 넣습니다. 게스트의 경로 버전과 경기·세대를 확인합니다. `readFrame()`이 이벤트를 소비하므로 읽은 한 프레임을 로컬 표시와 전송에 공유합니다.
-5. 전체 상태는 틱 0·약 50ms 간격·마지막 틱에, `game_event`는 소비한 순서대로 전달합니다. 호스트가 받은 `snapshot_request`에는 최신 전체 상태를 응답합니다. `snapshot.result`가 있으면 마지막 상태와 최상위 결과를 각각 한 번 보냅니다.
+4. 호스트 조작은 `submit(localPlayerId, input)`으로, 서버가 확인한 게스트 입력은 `submit(senderId, input)`으로 넣습니다. 게스트의 경로 버전과 경기·세대를 확인합니다. 각 `step(1)` 직후 `readEvents()`로 대기 이벤트를 한 번만 꺼내 로컬 표시와 전송에 공유합니다. 상태를 보내지 않는 틱의 이벤트도 즉시 처리합니다.
+5. 전체 상태는 틱 0, 경기 시작 기준 50ms 경계를 넘는 첫 틱, 종료 틱에 `readSnapshot()`으로 읽습니다. `snapshot_request`에도 이벤트를 건드리지 않고 최신 상태로 응답할 수 있습니다. 전송 시각 전이라도 `isEnded()`가 참이면 최종 상태와 최상위 결과를 각각 한 번 보냅니다. 이벤트만 있는 워커 메시지에서는 `snapshot`이 `null`이므로 기존 화면 상태를 유지합니다.
 6. 큰 상태는 `src/ConnectionRouter.cpp`의 `PackState` 규격에 맞춥니다. 전송 메타데이터를 뺀 코어 JSON을 UTF-8 경계로 나눠 `snapshot_chunk`를 생성합니다. 송신 시에는 세대만 붙이고 수신자용 경로 버전은 중계 서버가 추가합니다. 크기·순서·수신 검사는 6절을 따릅니다.
 7. 워커 로드 실패는 `world_failed`로, 경기 중 호스트의 탭 숨김·중단은 경기와 세대를 담은 `app_background` 또는 연결 종료로 알립니다. 서버의 `match_aborted`, `host_revoked`, 퇴장·재배정 시 송신·리스너를 끊고 `dispose()` 후 워커를 종료합니다. 늦게 끝난 비동기 로딩과 이전 세대의 콜백을 무시합니다.
 
-**9-4 호스트 제어**　세 런타임 파일을 한 묶음으로 교체합니다. `core.create()`는 재생과 싱글플레이에 사용합니다. `core.createHost()`는 마지막으로 수락한 입력이 300ms 지나면 `step()` 직전에 해당 참가자의 이동축만 비웁니다. 중복 입력은 기한을 연장하지 않습니다. 지연된 입력을 거르려면 `submit(senderId, input, receivedAtMs)`에 호스트가 재는 워커 기준 수신 시각을 전달합니다. `Client.mjs`와 `HostWorker.mjs`처럼 창과 워커의 `performance.timeOrigin` 차이를 보정합니다. 게스트가 보낸 시각은 사용하지 않습니다.
+**9-6 변경분 전송**　`join`에서 `worldDeltaVersion: 1`을 선언하고 `web_wasm` 배정 응답에 같은 값이 있을 때만 사용합니다. `Client.mjs`처럼 호스트는 `encodeWorldState`의 반환 문자열을 전송하고 게스트는 경로별 `WorldReceiver`가 복원한 상태만 화면에 넘깁니다. 호스트에서 `snapshot_request`를 받으면 전송 기준을 비워 다음 상태를 전체로 보냅니다. 미지원 방은 전체 전송을 유지합니다.
+
+**9-7 선택 압축**　호스트와 게스트 모두 `supportsWorldCompression()`을 확인하고 변경분까지 지원할 때 `join`에 `worldCompressionVersion: 1`을 추가합니다. `host_assigned`에서 두 버전이 모두 1인 `web_wasm` 경기만 압축합니다. 지원하지 않는 참가자가 있으면 9-6 또는 전체 전송으로 시작합니다.
+
+- 호스트는 첫 상태, 복구용 전체 상태, 최종 상태를 그대로 보냅니다. 나머지는 `encodeWorldState`의 문자열을 `await compressWorldState(text)`에 넣고 반환 문자열을 `ws.send`에 한 번 전달합니다. 압축 전에 다음 기준을 기록해야 대기 중 받은 복구 요청을 보존합니다.
+- 게스트는 `world_compressed`의 경기·세대·경로·틱을 확인한 뒤 `await decompressWorldState(packet)`의 결과를 `WorldReceiver.receive`에만 전달합니다. 오류 시 `receiver.requestSnapshot()`을 호출하고 마지막 정상 화면을 유지합니다.
+- `Client.mjs`의 `inOrder`처럼 워커 출력과 소켓 수신을 각각 직렬 처리합니다. 비동기 작업 뒤에는 세대와 경로가 여전히 유효한지 확인합니다. 압축 중 받은 이벤트와 종료 결과의 순서를 지킵니다. `codec` 소요 시간과 복구 요청 수를 기기별로 기록합니다.
+
+**9-5 분리 읽기**　`HostWorker.mjs`와 런타임 세 파일을 함께 교체합니다. `readFrame()`은 기존 호출을 위해 유지됩니다. `readEvents()`와 같은 큐를 비우므로 같은 이벤트를 두 경로에서 각각 소비할 수 없습니다. 물리·이벤트는 약 50Hz, 전체 상태 전송은 약 20Hz입니다. 서버의 메시지나 전송량은 이 변경으로 달라지지 않습니다.
+
+**9-4 호스트 제어**　`core.create()`는 재생과 싱글플레이에 사용합니다. `core.createHost()`는 마지막으로 수락한 입력이 300ms 지나면 `step()` 직전에 해당 참가자의 이동축만 비웁니다. 중복 입력은 기한을 연장하지 않습니다. 지연된 입력을 거르려면 `submit(senderId, input, receivedAtMs)`에 호스트가 재는 워커 기준 수신 시각을 전달합니다. `Client.mjs`와 `HostWorker.mjs`처럼 창과 워커의 `performance.timeOrigin` 차이를 보정합니다. 게스트가 보낸 시각은 사용하지 않습니다.
 
 - 이동만 해제할 때는 `game.expireMovement(playerId)`를 호출합니다. 순번, 대기 중인 점프와 점프 번호를 유지합니다.
-- 경기 중 서버가 알린 `player_left`의 경기·세대·대상을 확인합니다. 게스트의 `game.removePlayer(playerId)`가 `true`이면 그 즉시 `readFrame()`을 한 번 호출합니다. 서바이벌에서 마지막 한 명이 남으면 다음 `step()` 없이 결과가 확정됩니다. 남은 이벤트와 마지막 상태·결과를 전달하고 갱신을 중지합니다. 진행 중 중복 퇴장은 `false`입니다. 호스트 이탈은 경기를 중단합니다.
+- 경기 중 서버가 알린 `player_left`의 경기·세대·대상을 확인합니다. 게스트의 `game.removePlayer(playerId)`가 `true`이면 즉시 `isEnded()`와 `readEvents()`를 확인합니다. 서바이벌에서 마지막 한 명이 남으면 다음 `step()` 없이 결과가 확정됩니다. 남은 이벤트와 마지막 상태·결과를 전달하고 갱신을 중지합니다. 진행 중 중복 퇴장은 `false`입니다. 호스트 이탈은 경기를 중단합니다.
 
 ### 5.3 게스트 입력과 기존 보고 경로 정리
 
@@ -263,7 +288,7 @@ const ownsWorld = assignment.hostKind === "web_wasm"
 
 아래 경로 버전 검사는 서버에서 받은 게스트용 상태에 적용합니다. 호스트 자신의 워커 출력은 연결된 워커 객체와 경기·세대를 확인하여 화면에 직접 반영합니다.
 
-1. **메시지 선별**　현재 연결과 방에서 배정받은 `matchId`와 `hostGeneration`을 검사합니다. `world_snapshot`, `snapshot_chunk`, `game_event`에는 내 `routeVersion`도 일치해야 합니다. 재배정 시 이전 경로의 미완성 조각을 지웁니다. 일반 상태는 마지막 적용 틱보다 큰 경우만 수용합니다. 퇴장으로 동일 틱에서 처음 종료된 경우에는 해당 틱의 마지막 상태도 한 번 반영합니다. 첫 틱 0도 적용되도록 초기값을 정합니다.
+1. **메시지 선별**　현재 연결과 방에서 배정받은 `matchId`와 `hostGeneration`을 검사합니다. `world_snapshot`, `world_delta`, `world_compressed`, `snapshot_chunk`, `game_event`에는 내 `routeVersion`도 일치해야 합니다. 재배정 시 이전 경로의 미완성 조각을 지웁니다. 일반 상태는 마지막 적용 틱보다 큰 경우만 수용합니다. 퇴장으로 동일 틱에서 처음 종료된 경우에는 해당 틱의 마지막 상태도 한 번 반영합니다. 첫 틱 0도 적용되도록 초기값을 정합니다.
 2. **조각 조립**　`snapshot_chunk`는 경기·세대·경로 버전·틱별로 모읍니다. `count`는 1~96이고 `index`는 0부터 시작합니다. 중복을 두 번 세지 않고 개수나 내용이 충돌하면 해당 묶음을 폐기합니다. 모든 `data` 문자열을 순서대로 이어 JSON을 한 번 파싱한 뒤 내부 `type`, `matchId`, `tick`을 다시 검사합니다. 세대와 경로는 외부 조각 기준입니다. 더 새 상태가 완성되면 오래된 미완성 묶음을 폐기합니다. 송신 측과 합의할 상한은 조각 본문 UTF-8 28,000바이트, 최종 메시지 65,536바이트입니다.
 3. **이벤트**　상태 틱 검사와 분리해 `game_event`의 효과와 소리를 경기·세대·`eventId`별 한 번만 재생합니다. 빈 `playerId`의 공통 이벤트도 처리합니다.
 4. **종료**　마지막 상태의 `result`는 표시 참고용입니다. 서버가 보낸 최상위 `match_result`로 최종 점수와 순위를 확정합니다. 마지막 상태와 같은 틱이어도 처리하고 `routeVersion`을 필수로 요구하지 않습니다. 방·경기·세대별 결과 화면은 한 번만 띄웁니다. `LobbyScene.onEnter`가 화면 상태를 지우므로 수신 대기 중인 경기와 확정 결과는 별도로 보관합니다.
@@ -288,7 +313,7 @@ const ownsWorld = assignment.hostKind === "web_wasm"
 - [ ] 호스트 후보가 없을 때 `browser_only`에서 서버 판정 0개를 확인합니다. `browser_preferred`에서는 허용 조건을 갖춘 때만 새 세대에 자식 한 개를 실행합니다. 다른 방과 진행 중인 경기에는 영향이 없습니다.
 - [ ] 웹이 먼저 접속한 뒤 자격 있는 앱이 참가하면 `app`만 배정합니다. `dedicated` 방에서는 자식 1개, 웹 워커 0개입니다. 재경기 때 이전 워커·자식·타이머·수신 콜백이 남지 않습니다.
 - [ ] 로딩 실패, 탭 숨김, 화면 잠금, 워커 정지, 게스트 이탈, 가짜 결과, 지연된 이전 세대 출력을 시험합니다. 진행 중 호스트를 잃으면 해당 경기만 취소하고 순위와 보상을 등록하지 않습니다.
-- [ ] 같은 모드·인원·플레이 시간에 서버 CPU 시간, 메모리, 중계 송수신 바이트, 브라우저 업로드, 상태 간격 상위 99백분위수, 발열·완주율을 비교합니다. Firefox 모의 시험의 비압축 상태·이벤트 업로드는 2명 약 3.53 Mbps, 4명 약 3.72 Mbps였습니다. 운영비 절감률과 호스트 선정 임계값은 실제 환경에서 결정합니다.
+- [ ] 같은 모드·인원·플레이 시간에 서버 CPU 시간, 메모리, 중계 송수신 바이트, 브라우저 업로드, 상태 간격 상위 99백분위수, 발열·완주율을 비교합니다. 9-7 Firefox 모의 중계의 상태·이벤트 업로드는 3초 기준 2명 약 0.66 Mbps, 4명 약 0.67 Mbps였습니다. 압축만 끈 4명은 약 1.38 Mbps였습니다. 운영비 절감률과 호스트 선정 임계값은 실제 환경에서 결정합니다.
 
 오류를 공유할 때는 웹·서버 커밋, 접속 방식, 모드, 방·경기·세대, 내 ID와 경로 버전, 마지막 입력과 반영된 순번, 마지막 틱·점수·순위를 함께 적습니다. 두 화면과 서버의 같은 틱을 대조하고 문제가 생긴 직전·직후의 메시지만 첨부합니다.
 
