@@ -150,6 +150,7 @@ void OnlineMatch::FallBack(const std::string& id, TimePoint now, const std::stri
         transport.CloseDirect();
         awaitingState = true;
         assembler = {};
+        pendingStart.reset();
     } else if (socket) {
         transport.Close(socket);
     }
@@ -215,7 +216,7 @@ void OnlineMatch::Command(const Json& data, TimePoint now, TimePoint received)
         return;
     }
     if (type == "snapshot_request" && IsHost()) {
-        nextState = now;
+        ResetSnapshots(now);
         return;
     }
     const auto id = data.value("playerId", "");
@@ -227,6 +228,7 @@ void OnlineMatch::Command(const Json& data, TimePoint now, TimePoint received)
             transport.Close(routes.at(id).DirectSocket());
             routes.erase(id);
             movementUntil.erase(id);
+            publishedRelayJumps.erase(id);
             sessions.RemovePlayer(id);
         }
         return;
@@ -271,8 +273,9 @@ void OnlineMatch::Command(const Json& data, TimePoint now, TimePoint received)
                 }
             }
             assembler = {};
+            pendingStart.reset();
             awaitingState = true;
-            nextState = now;
+            ResetSnapshots(now);
             nextSync = now + 1s;
         }
     }
@@ -314,12 +317,29 @@ void OnlineMatch::Receive(const NetworkEvent& event, TimePoint now)
             return;
         }
     }
-    const auto snapshot = ReadSnapshot(assembled ? *assembled : data);
-    if (snapshot.mode != config.mode || !sessions.ReceiveSnapshot(snapshot)) {
+    auto snapshot = ReadSnapshot(assembled ? *assembled : data);
+    if (snapshot.mode != config.mode || snapshot.matchId != config.matchId) {
         return;
     }
-    lastReceipt = {lastReceipt.count + 1, route.Path(), event.received, event.queued};
-    route.Received(now);
+    const SnapshotReceipt receipt{lastReceipt.count + 1, route.Path(), event.received, event.queued};
+    if (now < *start) {
+        // The host may reach the scheduled start a frame before this guest.
+        // Keep one complete state without advancing the guest or enabling input.
+        if (!snapshot.result && (!pendingStart || snapshot.tick > pendingStart->state.tick)) {
+            pendingStart = PendingSnapshot{std::move(snapshot), receipt};
+        }
+        return;
+    }
+    ApplySnapshot(snapshot, receipt, now);
+}
+
+void OnlineMatch::ApplySnapshot(const WorldSnapshot& snapshot, SnapshotReceipt receipt, TimePoint now)
+{
+    if (!sessions.ReceiveSnapshot(snapshot)) {
+        return;
+    }
+    lastReceipt = receipt;
+    routes.at(localId).Received(now);
     lastState = now;
     if (awaitingState) {
         recovery.Resume(sessions.GetWorldView().player);
@@ -361,7 +381,7 @@ void OnlineMatch::Handle(const NetworkEvent& event, TimePoint now)
     }
     const auto& type = data.at("type");
     if (type == "player_input" || type == "world_snapshot" || type == "snapshot_chunk" || type == "game_event") {
-        if (!start || now < *start || Finished()) {
+        if (!start || Finished() || (now < *start && (IsHost() || type == "game_event"))) {
             return;
         }
         // A single invalid peer frame can also arrive over the shared room socket.
@@ -380,14 +400,14 @@ void OnlineMatch::Handle(const NetworkEvent& event, TimePoint now)
     }
 }
 
-void OnlineMatch::Broadcast(Json body, TimePoint now)
+void OnlineMatch::Broadcast(Json body, TimePoint now, Destinations targets)
 {
     // Version zero is a single copy for the server, which stamps each relay route.
     std::map<Counter, std::vector<std::string>> destinations;
     for (const auto& [id, route] : routes) {
-        if (route.Path() == Route::Relay) {
+        if (targets.relay && route.Path() == Route::Relay) {
             destinations.try_emplace(0);
-        } else if (route.Path() == Route::Direct) {
+        } else if (targets.direct && route.Path() == Route::Direct) {
             destinations[route.Version()].push_back(id);
         }
     }
@@ -411,6 +431,57 @@ void OnlineMatch::Broadcast(Json body, TimePoint now)
                 }
             }
         }
+    }
+}
+
+void OnlineMatch::ResetSnapshots(TimePoint now)
+{
+    directStates.Reset(now);
+    relayStates.Reset(now);
+}
+
+void OnlineMatch::SendSnapshot(TimePoint now)
+{
+    const auto& snapshot = *sessions.Snapshot();
+    bool hasDirect = false, hasRelay = false, newJump = false;
+    // An accepted input can still be waiting for a physics step. Only the snapshot
+    // can acknowledge it, including when a later movement packet has arrived.
+    for (const auto& player : snapshot.players) {
+        const auto route = routes.find(player.id);
+        if (route == routes.end()) {
+            continue;
+        }
+        if (route->second.Path() == Route::Relay) {
+            hasRelay = true;
+            if (player.lastJumpId > publishedRelayJumps[player.id]) {
+                newJump = true;
+            }
+        } else if (route->second.Path() == Route::Direct) {
+            hasDirect = true;
+        }
+    }
+    const bool final = snapshot.result && !submitted;
+    const bool direct = hasDirect && (final || directStates.Take(now));
+    const bool relay = hasRelay && (final || relayStates.Take(now, newJump));
+    if (direct || relay) {
+        Broadcast(Encode(snapshot), now, {direct, relay});
+        if (relay && newJump) {
+            for (const auto& player : snapshot.players) {
+                const auto found = publishedRelayJumps.find(player.id);
+                if (found != publishedRelayJumps.end()) {
+                    found->second = player.lastJumpId;
+                }
+            }
+        }
+    }
+    if (final) {
+        auto result = Encode(*snapshot.result);
+        result["hostGeneration"] = generation;
+        SendServer(result);
+        submitted = true;
+    }
+    if (snapshot.result) {
+        ResetSnapshots(TimePoint::max());
     }
 }
 
@@ -442,10 +513,23 @@ void OnlineMatch::SendInput(TimePoint now, const StageTwo::Input& input)
     }
 }
 
+bool OnlineMatch::RoutesReady() const
+{
+    return std::all_of(routes.begin(), routes.end(), [](const auto& entry) {
+        return entry.second.Path() != Route::Pending;
+    });
+}
+
 void OnlineMatch::Update(TimePoint now, const StageTwo::Input& input, bool assetsReady,
     const StageTwo::EventSink& report)
 {
     if (!IsHost()) {
+        if (pendingStart && start && now >= *start) {
+            if (!sessions.Snapshot()) {
+                ApplySnapshot(pendingStart->state, pendingStart->receipt, now);
+            }
+            pendingStart.reset();
+        }
         sessions.UpdateGuestPresentation(now);
     }
     for (auto it = unauthenticated.begin(); it != unauthenticated.end();) {
@@ -456,7 +540,6 @@ void OnlineMatch::Update(TimePoint now, const StageTwo::Input& input, bool asset
             ++it;
         }
     }
-    bool connected = true;
     for (auto& [id, route] : routes) {
         if (!Finished() && route.TimedOut(now)) {
             if (route.Recovering()) {
@@ -477,9 +560,8 @@ void OnlineMatch::Update(TimePoint now, const StageTwo::Input& input, bool asset
                 }
             }
         }
-        connected &= route.Path() != Route::Pending;
     }
-    if (!ready && connected && assetsReady) {
+    if (!ready && assetsReady && RoutesReady()) {
         auto message = Control("world_ready");
         message.update({{"mapVersion", config.mapVersion}, {"rulesVersion", config.rulesVersion},
             {"routesReady", true}, {"assetsReady", true}});
@@ -505,7 +587,7 @@ void OnlineMatch::Update(TimePoint now, const StageTwo::Input& input, bool asset
         for (auto& [id, route] : routes) {
             route.Received(now);
         }
-        nextState = now;
+        ResetSnapshots(now);
     }
     if (IsHost()) {
         for (auto it = movementUntil.begin(); it != movementUntil.end();) {
@@ -530,7 +612,7 @@ void OnlineMatch::Update(TimePoint now, const StageTwo::Input& input, bool asset
             Notify("guest_timeout");
             throw OnlineError("STATE TIMEOUT");
         }
-        if (connected && now >= nextSync) {
+        if (now >= nextSync && RoutesReady()) {
             Notify("snapshot_request");
             nextSync = now + 1s;
         }
@@ -538,25 +620,14 @@ void OnlineMatch::Update(TimePoint now, const StageTwo::Input& input, bool asset
     }
     for (const auto& event : sessions.ConsumeEvents()) {
         if (IsHost()) {
-            Broadcast(Encode(event), now);
+            Broadcast(Encode(event), now, {true, true});
         }
         if (report && (event.playerId.empty() || event.playerId == localId)) {
             report(event.kind, event.value);
         }
     }
-    if (IsHost() && (now >= nextState || (Finished() && !submitted))) {
-        Broadcast(Encode(*sessions.Snapshot()), now);
-        // Advance the deadline by elapsed periods. Never send a catch-up burst.
-        nextState += (1 + (now - nextState) / 50ms) * 50ms;
-        if (Finished()) {
-            if (!submitted) {
-                auto result = Encode(*sessions.Snapshot()->result);
-                result["hostGeneration"] = generation;
-                SendServer(result);
-                submitted = true;
-            }
-            nextState = TimePoint::max();
-        }
+    if (IsHost()) {
+        SendSnapshot(now);
     }
 }
 }

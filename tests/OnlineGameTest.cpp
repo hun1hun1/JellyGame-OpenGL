@@ -195,9 +195,15 @@ void CheckUi(const ContentSource& content, const Json& play)
             return sprite.hudAnchor == StageTen::HudAnchor::TopLeft && !sprite.file.empty();
         });
         Check(goal != hud.end(), "Classic target missing");
-        for (const auto* mode : {"eat_battle", "survival", "color_paint", "classic"}) {
+        for (const auto* mode : {"eat_battle", "color_paint", "classic", "survival", "classic"}) {
+            game.panel.playing = false;
+            game.panel.hud = {};
+            ui.SyncOnline(game.panel, play.at("font"));
+            Check(!ui.ShowsMinimap(), "Map visible in the lobby");
             world.mode = mode;
+            game.panel.playing = true;
             game.panel.hud = MakeOnlineHud(world);
+            ui.SyncOnline(game.panel, play.at("font"));
             const auto draw = ui.Draw(status, true, glm::mat4(1), {}, glm::vec2(1));
             const bool classic = world.mode == "classic";
             Check(std::any_of(draw.begin(), draw.end(), [&](const auto& sprite) {
@@ -318,7 +324,7 @@ public:
             } else if (type == "world_ready") {
                 Check(data.at("mapVersion") == "stage9" && data.at("rulesVersion") == mode + "-1" &&
                     data.at("assetsReady") && data.at("routesReady"), "Missing readiness metadata");
-                loaded.insert(id);
+                Check(loaded.insert(id).second, "Duplicate world readiness");
             } else if (type == "world_snapshot" || type == "game_event" || type == "snapshot_chunk") {
                 Check(id == "host" && !data.contains("routeVersion"), "Duplicate relay fan-out");
                 if (type == "world_snapshot") {
@@ -329,7 +335,11 @@ public:
                         if (const auto frame = web->BuildInput()) {
                             auto input = Encode(*frame);
                             input.update({{"senderId", "web"}, {"hostGeneration", 1}, {"routeVersion", 1}});
-                            Send("host", input);
+                            if (snapshots == 1) {
+                                firstWebInput = std::move(input);
+                            } else {
+                                Send("host", input);
+                            }
                         }
                     }
                 }
@@ -382,6 +392,7 @@ public:
     bool relayed = false, background = false;
     std::optional<MatchResult> result;
     std::optional<GuestSession> web;
+    Json firstWebInput;
 
     const PlayerState& WebPlayer() const
     {
@@ -408,16 +419,21 @@ void Round(const ContentSource& content, const Json& scene, Json config, const s
     ClientSessionController host(scene), guest(scene);
     OnlineGame a(host, content), b(guest, content);
     auto now = Clock::now();
+    auto guestLag = 0ms;
     StageTwo::Input input;
-    bool hostGraphics = false, guestGraphics = false, unfocused = false;
+    bool hostGraphics = false, guestGraphics = false, hostUnfocused = false, guestUnfocused = false;
     const auto step = [&] {
         room.Pump();
-        if (unfocused) {
-            a.UpdateUnfocused(now, hostGraphics);
+        if (hostUnfocused) {
+            a.UpdateUnfocused(now);
         } else {
             a.Update(now, {}, hostGraphics, {});
         }
-        b.Update(now, input, guestGraphics, {});
+        if (guestUnfocused) {
+            b.UpdateUnfocused(now);
+        } else {
+            b.Update(now - guestLag, input, guestGraphics, {});
+        }
         input.jump = false;
         std::this_thread::sleep_for(2ms);
     };
@@ -453,6 +469,12 @@ void Round(const ContentSource& content, const Json& scene, Json config, const s
         step();
     }
     until([&] { return room.voted.size() == 2; }, "Votes missing");
+    // Advance the simulated frame clock across a loading pause while the actual
+    // loopback ping is in flight. It must not shorten the 100ms start countdown.
+    now += 2s;
+    step();
+    now += 500ms;
+    step();
     config["limitSeconds"] = 1.0;
     room.web.emplace(config.at("matchId").get<std::string>(), "web");
     const Json common{{"matchId", config.at("matchId")}, {"hostGeneration", 1}};
@@ -461,6 +483,7 @@ void Round(const ContentSource& content, const Json& scene, Json config, const s
         {"players", Json::parse(R"([{"id":"host","name":"H"},{"id":"guest","name":"G"},{"id":"web","name":"W"}])")}});
     room.Both(assignment);
     until([&] { return !room.endpoint.empty(); }, "Endpoint not registered");
+    Check(!a.CanPrepareWorld() && !b.CanPrepareWorld(), "Blocking preparation before route selection");
     auto route = common;
     route.update({{"type", "route_commit"}, {"routeVersion", 1}, {"route", "Relay"}, {"playerId", "web"}});
     room.Send("host", route);
@@ -472,15 +495,18 @@ void Round(const ContentSource& content, const Json& scene, Json config, const s
     room.Send("guest", ticket);
     until([&] { return room.direct.size() == 2; }, "Two direct reports missing");
     Check(room.loaded.empty(), "Ready before commit");
+    Check(!a.CanPrepareWorld() && !b.CanPrepareWorld(), "Direct reports mistaken for a committed route");
     route.update({{"playerId", "guest"}, {"route", "Direct"}});
     room.Both(route);
-    unfocused = true;
+    hostUnfocused = true;
+    until([&] { return a.CanPrepareWorld() && b.CanPrepareWorld(); }, "Direct route did not unlock preparation");
+    hostGraphics = true;
     for (int i = 0; i < 10; ++i) {
+        now += 100ms;
         step();
     }
-    Check(room.loaded.empty(), "Background host ready before GPU assets");
-    unfocused = false;
-    hostGraphics = true;
+    Check(room.loaded.empty(), "Unfocused host or unprepared guest signalled readiness");
+    hostUnfocused = false;
     until([&] { return room.loaded.count("host"); }, "Host not ready");
     Check(!room.loaded.count("guest"), "Ready before GPU assets");
     guestGraphics = true;
@@ -488,13 +514,28 @@ void Round(const ContentSource& content, const Json& scene, Json config, const s
 
     auto start = common;
     start.update({{"type", "match_start"}, {"serverTimeMs", 2000}, {"startAtMs", 2100}});
-    room.Both(start);
-    for (int i = 0; i < 20; ++i) {
+    const auto startWithEarlySnapshot = [&] {
+        room.Both(start);
+        for (int i = 0; i < 20; ++i) {
+            step();
+        }
+        Check(!host.Snapshot() && !guest.Snapshot(), "Early simulation");
+        const auto previous = room.snapshots;
+        const auto received = b.Stats().received;
+        // The host reaches the start time before the guest. Freeze the host
+        // after its first snapshot so a second send cannot mask a discarded one.
+        guestLag = 40ms;
+        now += 100ms;
+        until([&] { return room.snapshots > previous && b.Stats().received > received; },
+            "First snapshot did not arrive");
         step();
-    }
-    Check(!host.Snapshot(), "Early simulation");
-    now += 100ms;
-    until([&] { return b.panel.playing && room.snapshots; }, "No direct state");
+        Check(!guest.Snapshot() && !b.LastReceipt().count && !b.panel.playing, "Guest started too early");
+        guestLag = 0ms;
+        step();
+        Check(b.panel.playing && b.LastReceipt().count == 1 && guest.Snapshot()->tick == host.Snapshot()->tick,
+            "Guest lost the first snapshot during countdown");
+    };
+    startWithEarlySnapshot();
     const auto firstReceipt = b.LastReceipt();
     Check(!a.LastReceipt().count && firstReceipt.count > 0 && firstReceipt.route == Route::Direct &&
         firstReceipt.received != TimePoint{}, "Missing direct snapshot timing or host counted incoming states");
@@ -513,9 +554,20 @@ void Round(const ContentSource& content, const Json& scene, Json config, const s
             Check(hud.rank.empty(), "Premature clear rank");
         }
     }
+    // Hold simulated time still until the relay input reaches the host. A packet
+    // alone must not trigger a snapshot before the jump reaches the simulation.
+    const auto received = a.Stats().received + room.firstWebInput.dump().size();
+    room.Send("host", room.firstWebInput);
+    until([&] { return a.Stats().received >= received; }, "Web input did not arrive");
+    step();
+    Check(room.snapshots == 1 && !room.WebPlayer().lastJumpId, "Jump published before physics");
+    now += 40ms;
+    until([&] { return room.WebPlayer().lastJumpId == 1; }, "Relay jump waited for the 50ms deadline");
+    Check(room.snapshots == 2 && b.LastReceipt().count == firstReceipt.count,
+        "Early relay acknowledgement duplicated or delivered to direct guest");
     input.axes = {1, 0};
     input.jump = true;
-    for (int i = 0; i < 12; ++i) {
+    for (int i = 2; i < 12; ++i) {
         now += 20ms;
         step();
     }
@@ -547,7 +599,7 @@ void Round(const ContentSource& content, const Json& scene, Json config, const s
     malformed.update({{"type", "world_snapshot"}, {"routeVersion", 2}, {"tick", "invalid"}});
     room.Send("guest", malformed);
     input.axes = {0, 1};
-    unfocused = true;
+    hostUnfocused = true;
     for (int i = 0; i < 37; ++i) {
         now += 20ms;
         step();
@@ -557,7 +609,7 @@ void Round(const ContentSource& content, const Json& scene, Json config, const s
     now += 20ms;
     step();
     until([&] { return room.result && b.panel.title == "RESULTS"; }, "Missing final result");
-    unfocused = false;
+    hostUnfocused = false;
     Check(b.panel.hud.stats.empty() && b.panel.hud.rank.empty() && !b.panel.hud.showMinimap,
         "Gameplay HUD survived the result transition");
     if (mode == "color_paint") {
@@ -593,6 +645,7 @@ void Round(const ContentSource& content, const Json& scene, Json config, const s
     step();
     Check(!host.Snapshot() && !guest.Snapshot(), "Match not released");
     Check(!b.LastReceipt().count, "Snapshot timing leaked across matches");
+    Check(!a.CanPrepareWorld() && !b.CanPrepareWorld(), "Preparation leaked into the lobby");
     room.Both(assignment);
     for (int i = 0; i < 10; ++i) {
         step();
@@ -610,13 +663,22 @@ void Round(const ContentSource& content, const Json& scene, Json config, const s
     room.Send("guest", ticket);
     until([&] { return room.requests == 2; }, "Initial route refusal ignored");
     route.update({{"matchId", "next"}, {"hostGeneration", 2}});
+    guestUnfocused = true;
     room.Both(route);
     route["playerId"] = "web";
     room.Send("host", route);
+    until([&] { return room.loaded.count("host") && b.CanPrepareWorld(); }, "Relay did not unlock preparation");
+    // A cached world must still wait for foreground, even beyond the initial connection timeout.
+    for (int i = 0; i < 45; ++i) {
+        now += 100ms;
+        step();
+    }
+    Check(!room.loaded.count("guest") && a.panel.loading && b.panel.loading, "Hidden guest signalled ready on re-entry");
+    guestUnfocused = false;
     until([&] { return room.loaded.size() == 2; }, "Next relay not ready");
-    start.update({{"matchId", "next"}, {"hostGeneration", 2}, {"startAtMs", 2000}});
-    room.Both(start);
-    until([&] { return a.panel.playing && b.panel.playing; }, "Next relay failed");
+    start.update({{"matchId", "next"}, {"hostGeneration", 2}});
+    startWithEarlySnapshot();
+    Check(b.LastReceipt().route == Route::Relay, "Wrong initial route on re-entry");
     if (mode == "survival") {
         room.DropHost();
         until([&] { return !host.Snapshot(); }, "Host continued after server loss");

@@ -496,7 +496,7 @@ int main(int, char**)
             if (suspended) {
                 // A system overlay can take window focus without backgrounding the app.
                 if (active && online.panel.active) {
-                    online.UpdateUnfocused(std::chrono::steady_clock::now(), worldGraphicsPrepared);
+                    online.UpdateUnfocused(std::chrono::steady_clock::now());
                     ui.SyncOnline(online.panel, play.at("font"));
                 }
                 frameLimiter.Reset();

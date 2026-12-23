@@ -30,6 +30,7 @@ public:
     void Notify(const std::string& type);
     void SetTransit(std::chrono::milliseconds value) { transit = value; }
     bool IsHost() const { return localId == hostId; }
+    bool RoutesReady() const;
     bool Playing() const { return started && sessions.Snapshot() && !Finished() && !finalDeadline; }
     const JellyCore::MatchResult* Result() const;
     bool Finished() const { return Result() != nullptr; }
@@ -49,7 +50,13 @@ private:
     void Handshake(const NetworkEvent& event, TimePoint now);
     void Command(const Json& data, TimePoint now, TimePoint received);
     void Receive(const NetworkEvent& event, TimePoint now);
-    void Broadcast(Json body, TimePoint now);
+    void ApplySnapshot(const JellyCore::WorldSnapshot& snapshot, SnapshotReceipt receipt, TimePoint now);
+    struct Destinations {
+        bool direct, relay;
+    };
+    void Broadcast(Json body, TimePoint now, Destinations targets);
+    void ResetSnapshots(TimePoint now);
+    void SendSnapshot(TimePoint now);
     void SendInput(TimePoint now, const StageTwo::Input& input);
 
     RoomTransport& transport;
@@ -64,12 +71,19 @@ private:
     SocketId offered = 0;
     std::string token;
     SnapshotAssembler assembler;
+    struct PendingSnapshot {
+        JellyCore::WorldSnapshot state;
+        SnapshotReceipt receipt;
+    };
+    std::optional<PendingSnapshot> pendingStart;
     SnapshotReceipt lastReceipt;
     InputRecovery recovery;
     std::optional<TimePoint> start;
     std::optional<TimePoint> finalDeadline;
     std::optional<JellyCore::MatchResult> serverResult;
-    TimePoint nextState{}, nextInput{}, nextSync{}, jumpUntil{}, assigned, lastState{};
+    SnapshotSchedule directStates, relayStates;
+    std::map<std::string, Counter> publishedRelayJumps;
+    TimePoint nextInput{}, nextSync{}, jumpUntil{}, assigned, lastState{};
     std::chrono::milliseconds transit;
     bool ready = false, started = false, awaitingState = true, submitted = false;
 };

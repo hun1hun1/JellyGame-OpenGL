@@ -10,7 +10,8 @@ class OnlineGame {
 public:
     OnlineGame(ClientSessionController& sessions, StageAsset::ContentSource content);
     void Update(TimePoint now, const StageTwo::Input& input, bool assetsReady, const StageTwo::EventSink& report);
-    void UpdateUnfocused(TimePoint now, bool assetsReady);
+    void UpdateUnfocused(TimePoint now);
+    bool CanPrepareWorld() const { return match && panel.loading && match->RoutesReady(); }
     void Background();
     void LoadFailed();
     TransportStats Stats() const { return transport ? transport->Stats() : TransportStats{}; }

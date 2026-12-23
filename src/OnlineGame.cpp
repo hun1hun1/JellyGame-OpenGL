@@ -12,6 +12,11 @@ using namespace std::chrono_literals;
 using Kind = NetworkEvent::Kind;
 
 namespace {
+std::int64_t ClockMilliseconds(TimePoint time)
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(time.time_since_epoch()).count();
+}
+
 std::string Nickname()
 {
     return "JELLY" + std::to_string(1000 + std::random_device{}() % 9000);
@@ -173,7 +178,7 @@ void OnlineGame::Receive(const NetworkEvent& event, TimePoint now)
             if (outstandingPing && sent == *outstandingPing) {
                 outstandingPing.reset();
                 lastReply = std::max(lastReply, now - event.queued);
-                const auto received = std::chrono::duration_cast<std::chrono::milliseconds>(lastReply.time_since_epoch()).count();
+                const auto received = ClockMilliseconds(event.received);
                 transit = std::chrono::milliseconds(std::max<std::int64_t>(0, received - sent) / 2);
                 if (match) {
                     match->SetTransit(transit);
@@ -383,7 +388,9 @@ void OnlineGame::Update(TimePoint now, const StageTwo::Input& input, bool assets
                 throw OnlineError(localId.empty() ? "JOIN TIMEOUT" : "SERVER TIMEOUT");
             }
             if (!localId.empty() && now >= nextPing) {
-                outstandingPing = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
+                // Loading a host in Receive can take longer than the entire start
+                // countdown. Keep frame time for scheduling and measure only the ping.
+                outstandingPing = ClockMilliseconds(std::chrono::steady_clock::now());
                 Send({{"type", "ping"}, {"clientTimeMs", *outstandingPing}});
                 nextPing = now + 2s;
             }
@@ -407,12 +414,13 @@ void OnlineGame::Update(TimePoint now, const StageTwo::Input& input, bool assets
     Show();
 }
 
-void OnlineGame::UpdateUnfocused(TimePoint now, bool assetsReady)
+void OnlineGame::UpdateUnfocused(TimePoint now)
 {
     if (panel.active) {
-        // Keep the room heartbeat and host clock alive without consuming UI or game input.
+        // Keep negotiating and advancing existing matches, but don't signal world_ready
+        // for a new match while the player cannot see or control the game.
         panel.action.clear();
-        Update(now, {}, assetsReady, {});
+        Update(now, {}, false, {});
     }
 }
 

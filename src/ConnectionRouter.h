@@ -11,6 +11,17 @@ using JellyCore::Counter;
 
 enum class Route { Pending, Direct, Relay };
 
+// Independent clocks let the host advance the shared relay copy without moving direct sends.
+class SnapshotSchedule {
+public:
+    void Reset(TimePoint now);
+    bool Take(TimePoint now, bool newJump = false);
+
+private:
+    TimePoint next{}, last{};
+    TimePoint::duration lead{};
+};
+
 // One router per remote player on the host, one for the local player on a guest.
 class ConnectionRouter {
 public:

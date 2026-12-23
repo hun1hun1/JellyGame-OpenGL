@@ -521,7 +521,7 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
                 const bool wasPlaying = online->panel.playing;
                 const auto updateStart = Clock::now();
                 if (background) {
-                    online->UpdateUnfocused(updateStart, worldPrepared);
+                    online->UpdateUnfocused(updateStart);
                 } else {
                     online->Update(updateStart, frameInput.game, worldPrepared, onEvent);
                 }
@@ -595,7 +595,9 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
         const auto width = framebufferSize.x;
         const auto height = framebufferSize.y;
 #ifdef JELLYGAME_MULTIPLAYER
-        if (online && online->panel.loading && !worldPrepared && width > 0 && height > 0) {
+        // The direct handshake needs the game thread. Finish it (or commit relay)
+        // before the blocking first OpenGL render, even when loading is already visible.
+        if (online && !worldPrepared && online->CanPrepareWorld() && width > 0 && height > 0) {
             // Present the loading panel first. Never swap the preparation render onto the screen.
             if (!background) {
                 presentation->Draw(program, status, width, height, glm::mat4(1), glm::vec3(0), false);

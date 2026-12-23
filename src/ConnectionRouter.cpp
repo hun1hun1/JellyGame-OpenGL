@@ -7,6 +7,33 @@ namespace StageFive {
 using namespace std::chrono_literals;
 using StageAsset::Json;
 
+void SnapshotSchedule::Reset(TimePoint now)
+{
+    next = last = now;
+    lead = {};
+}
+
+bool SnapshotSchedule::Take(TimePoint now, bool newJump)
+{
+    constexpr auto period = 50ms;
+    constexpr auto minimumGap = 15ms;
+    constexpr auto recoveryPerPeriod = 5ms;
+    if (now < next - lead) {
+        if (!newJump || lead != TimePoint::duration::zero() || now - last < minimumGap) {
+            return false;
+        }
+        // Spend the upcoming slot once, only after the host has applied the jump.
+        lead = next - now;
+    }
+    // Keep the original 20 Hz clock. Spread the recovery across subsequent intervals
+    // so the frame following a jump doesn't have to wait almost two full periods.
+    const auto periods = 1 + (now - (next - lead)) / period;
+    next += periods * period;
+    lead -= std::min(lead, TimePoint::duration(periods * recoveryPerPeriod));
+    last = now;
+    return true;
+}
+
 ConnectionRouter::ConnectionRouter(TimePoint now) : lastReceived(now)
 {
 }

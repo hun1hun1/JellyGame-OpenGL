@@ -41,6 +41,41 @@ void Routes()
         !guest.Accepts(2, 1, 7) && other.Accepts(1, 1, 5), "Fallback changed an unrelated route");
 }
 
+void SnapshotTiming()
+{
+    const TimePoint start{};
+    SnapshotSchedule direct, relay;
+    direct.Reset(start);
+    relay.Reset(start);
+    Check(direct.Take(start) && relay.Take(start), "Missing initial snapshot");
+    Check(!relay.Take(start + 14ms, true) && relay.Take(start + 20ms, true),
+        "Relay jump ignored or sent too close to the previous state");
+    Check(!direct.Take(start + 20ms) && direct.Take(start + 50ms), "Jump shifted direct sends");
+    Check(!relay.Take(start + 50ms, true), "Jump spent the same snapshot slot twice");
+    for (int i = 1; i <= 6; ++i) {
+        const auto due = start + 20ms + i * 55ms;
+        Check(!relay.Take(due - 1ms) && relay.Take(due), "Relay clock failed to recover gradually");
+    }
+    Check(!relay.Take(start + 399ms) && relay.Take(start + 400ms), "Relay clock drifted");
+    Check(relay.Take(start + 420ms, true) && relay.Take(start + 912ms) &&
+        !relay.Take(start + 912ms) && relay.Take(start + 950ms), "Catch-up burst after a stall");
+    relay.Reset(start + 951ms);
+    Check(relay.Take(start + 951ms) && !relay.Take(start + 1000ms), "Resync did not reset cadence");
+    relay.Reset(TimePoint::max());
+    Check(!relay.Take(start + 2s, true), "Late jump restarted a finished match");
+
+    // Even if different guests take turns jumping, share at most one future slot.
+    relay.Reset(start);
+    int count = 0;
+    for (auto elapsed = 0ms; elapsed < 10s; elapsed += 1ms) {
+        if (relay.Take(start + elapsed, true)) {
+            ++count;
+        }
+        const auto regular = 1 + elapsed / 50ms;
+        Check(count >= regular && count <= regular + 1, "Repeated jumps changed the relay send budget");
+    }
+}
+
 void Backlog()
 {
     using Kind = NetworkEvent::Kind;
@@ -206,6 +241,7 @@ int main()
 {
     try {
         Routes();
+        SnapshotTiming();
         Backlog();
         Chunks();
         Recovery();
