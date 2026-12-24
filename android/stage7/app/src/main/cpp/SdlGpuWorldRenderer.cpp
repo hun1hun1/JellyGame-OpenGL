@@ -1549,6 +1549,9 @@ private:
             }
             const glm::vec4 rect{origin, size};
             auto artworkRect = sprite.uvRect;
+            if (sprite.primitive == StageTen::Primitive::Arrow) {
+                artworkRect = glm::vec4(sprite.arrowDirection, 0, 0);
+            }
             float edgeInsetTexels = 0;
             if (sprite.backgroundFill == StageTen::BackgroundFill::Cover) {
                 artworkRect = coverRect;

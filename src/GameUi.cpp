@@ -1,10 +1,12 @@
 #include "GameUi.h"
 
 #include "GameAudio.h"
+#include "MinimapPlacement.h"
 #include "UnitySpace.h"
 
 #include <glm/gtc/constants.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <map>
@@ -31,6 +33,12 @@ struct Rect {
     }
 
     glm::vec2 Center() const { return origin + size * 0.5f; }
+
+    bool Overlaps(const Rect& other) const
+    {
+        const auto gap = glm::abs(Center() - other.Center()) - (size + other.size) * 0.5f;
+        return gap.x < 0.004f && gap.y < 0.006f;
+    }
 };
 
 Rect ReadRect(const Json& source)
@@ -41,16 +49,49 @@ Rect ReadRect(const Json& source)
 constexpr Rect onlineButton{{0.765f, 0.45f}, {0.19f, 0.10f}};
 constexpr Rect leaveButton{{0.86f, 0.89f}, {0.12f, 0.08f}};
 
-Rect PanelButton(std::size_t index, std::size_t count)
+Rect PanelButton(std::size_t index, const OnlinePanel& panel)
 {
+    const auto count = panel.buttons.size();
     if (index + 1 == count) {
         return {{0.06f, 0.835f}, {0.13f, 0.08f}};
+    }
+    if (panel.results) {
+        return {{count == 2 ? 0.36f : 0.21f + index * 0.30f, 0.13f}, {0.28f, 0.085f}};
     }
     const bool keypad = count > 7;
     const int columns = keypad ? 4 : 2;
     const float width = 0.72f / columns;
     return {{0.146f + (index % columns) * width, 0.53f - (index / columns) * 0.125f},
         {width - 0.012f, 0.10f}};
+}
+
+// Both renderers project into the 16:9 canvas, which can be smaller than the visible world.
+// Find a free slot near the projected head or along the edge of the safe area.
+std::optional<Rect> MarkerSlot(glm::vec2 center, glm::vec2 size, const Rect& area,
+    const std::vector<Rect>& occupied)
+{
+    if (area.size.x < size.x || area.size.y < size.y) {
+        return std::nullopt;
+    }
+    const auto start = glm::clamp(center - size * 0.5f, area.origin, area.origin + area.size - size);
+    const auto step = size + glm::vec2(0.007f, 0.01f);
+    const auto available = [&](const Rect& box) {
+        return std::none_of(occupied.begin(), occupied.end(), [&](const auto& other) { return box.Overlaps(other); });
+    };
+    if (available({start, size})) {
+        return Rect{start, size};
+    }
+    for (int i = 1; i <= 10; ++i) {
+        for (const auto direction : {glm::vec2(0, 1), glm::vec2(1, 0), glm::vec2(-1, 0), glm::vec2(0, -1)}) {
+            const auto origin = start + direction * step * float(i);
+            if (glm::all(glm::greaterThanEqual(origin, area.origin)) &&
+                glm::all(glm::lessThanEqual(origin + size, area.origin + area.size + 0.0001f)) &&
+                available({origin, size})) {
+                return Rect{origin, size};
+            }
+        }
+    }
+    return std::nullopt;
 }
 
 float OutCubic(float time)
@@ -181,7 +222,7 @@ public:
     {
         if (online && flow.screen == Screen::Online) {
             for (std::size_t i = 0; i < online->buttons.size(); ++i) {
-                if (PanelButton(i, online->buttons.size()).Contains(point)) {
+                if (PanelButton(i, *online).Contains(point)) {
                     return online->buttons[i].action;
                 }
             }
@@ -366,16 +407,46 @@ public:
         Label(sprites, text, box, 0.035f);
     }
 
+    void DrawResults(std::vector<StageTen::Sprite>& sprites, const OnlineResults& board) const
+    {
+        Label(sprites, board.headline, {{0.19f, 0.766f}, {0.62f, 0.055f}}, 0.032f);
+        Label(sprites, online->detail, {{0.19f, 0.709f}, {0.62f, 0.052f}}, 0.025f);
+        const auto cells = [&](float y, const std::string& rank, const std::string& name,
+            const std::string& performance, const std::string& score, float height) {
+            Label(sprites, rank, {{0.155f, y}, {0.09f, 0.075f}}, height);
+            Label(sprites, name, {{0.245f, y}, {0.265f, 0.075f}}, height);
+            Label(sprites, performance, {{0.51f, y}, {0.15f, 0.075f}}, height);
+            Label(sprites, score, {{0.66f, y}, {0.185f, 0.075f}}, height);
+        };
+        cells(0.63f, "RANK", "PLAYER", board.metric, "SCORE", 0.024f);
+        const auto end = std::min(board.rows.size(), board.first + OnlineResults::pageSize);
+        for (auto i = board.first; i < end; ++i) {
+            const auto& row = board.rows[i];
+            const float y = 0.55f - (i - board.first) * 0.086f;
+            const auto tint = row.local ? glm::vec4(0.025f, 0.32f, 0.31f, 1) : glm::vec4(0.095f, 0.13f, 0.24f, 1);
+            sprites.push_back({{}, {0.155f, y}, {0.69f, 0.075f}, tint});
+            if (row.winner) {
+                sprites.push_back({{}, {0.155f, y}, {0.09f, 0.075f}, {0.62f, 0.34f, 0.04f, 1}});
+            }
+            cells(y, std::to_string(row.rank), row.name + (row.local ? "  / YOU" : ""),
+                row.performance, std::to_string(row.score), 0.032f);
+        }
+    }
+
     void DrawPanel(std::vector<StageTen::Sprite>& sprites) const
     {
         DrawLayer(sprites, "menu");
         DrawQuad(sprites, {}, {{0, 0}, {1, 1}}, {0.025f, 0.03f, 0.08f, 0.94f});
         Label(sprites, online->title, {{0.21f, 0.82f}, {0.58f, 0.11f}}, 0.055f);
-        Label(sprites, online->detail, {{0.14f, 0.68f}, {0.72f, 0.10f}}, 0.045f);
+        if (online->results) {
+            DrawResults(sprites, *online->results);
+        } else {
+            Label(sprites, online->detail, {{0.14f, 0.68f}, {0.72f, 0.10f}}, 0.045f);
+        }
         Label(sprites, online->notice, {{0.1f, 0.04f}, {0.8f, 0.08f}}, 0.032f);
         for (std::size_t i = 0; i < online->buttons.size(); ++i) {
             const auto& item = online->buttons[i];
-            Button(sprites, item.label, PanelButton(i, online->buttons.size()), item.selected || pressed == item.action);
+            Button(sprites, item.label, PanelButton(i, *online), item.selected || pressed == item.action);
         }
     }
 
@@ -408,6 +479,116 @@ public:
             const float wobble = item.scale.at(6) * (1 - shake) * std::sin(shake * item.scale.at(7) * glm::two_pi<float>());
             const float scale = glm::mix(glm::mix(item.scale.at(0), item.scale.at(1), enter), item.scale.at(2), leave * leave * leave) + wobble;
             DrawLayer(sprites, name, {}, scale, {1, 1, 1, enter * (1 - leave * leave * leave)});
+        }
+    }
+
+    void DrawRivals(std::vector<StageTen::Sprite>& sprites, const OnlineHud& hud, const glm::vec3& player,
+        const glm::mat4& viewProjection, glm::vec2 canvasScale, glm::vec4 safeBounds) const
+    {
+        using Hint = OnlineHud::Rival::Hint;
+        if (hud.rivals.empty()) {
+            return;
+        }
+        const auto half = 0.5f / canvasScale;
+        const auto bottom = touch ? glm::vec2(safeBounds) : glm::vec2(0.5f) - half;
+        const auto top = touch ? glm::vec2(safeBounds.z, safeBounds.w) : glm::vec2(0.5f) + half;
+        const Rect viewport{bottom, top - bottom};
+        // Desktop HUD stays in the fitted canvas. Touch controls follow the safe edges.
+        const auto hudTop = touch ? top : glm::vec2(1);
+        const Rect area{bottom + glm::vec2(0.012f, 0.02f),
+            {viewport.size.x - 0.024f, hudTop.y - bottom.y - 0.20f}};
+        std::vector<Rect> occupied;
+        occupied.reserve(hud.rivals.size() + 8);
+        const auto project = [&](glm::vec4 point) {
+            return glm::vec2(0.5f) + glm::vec2(point) * half / point.w;
+        };
+        const auto local = viewProjection * glm::vec4(player, 1);
+        if (local.w > 0 && hud.localHeadHeight > 0) {
+            // Approximate the player's screen footprint using the projected collider radius.
+            const auto vertical = glm::vec3(viewProjection[0].y, viewProjection[1].y, viewProjection[2].y);
+            const auto radius = glm::vec2(9.0f / 16, 1) * (glm::length(vertical) * hud.localHeadHeight * half.y / local.w);
+            occupied.push_back({project(local) - radius, 2.0f * radius});
+        }
+        if (hud.showMinimap) {
+            occupied.push_back({minimap.origin + (hudTop - 1.0f), minimap.size});
+        }
+        if (hud.showClassicGoal) {
+            const auto topLeft = glm::vec2(touch ? bottom.x : 0.0f, hudTop.y - 1);
+            for (const auto& layer : sprites) {
+                if (layer.hudAnchor == StageTen::HudAnchor::TopLeft) {
+                    occupied.push_back({layer.origin + topLeft, layer.size});
+                }
+            }
+        }
+        if (touch) {
+            using namespace StageTen;
+            occupied.push_back({bottom + moveCenter - moveRadius, moveRadius * 2.0f});
+            occupied.push_back({glm::vec2(top.x - 1, bottom.y) + jumpCenter - jumpRadius, jumpRadius * 2.0f});
+        }
+        const auto first = sprites.size();
+        for (const auto& rival : hud.rivals) {
+            const auto clip = viewProjection * glm::vec4(rival.position, 1);
+            const bool outside = clip.w <= 0 || !viewport.Contains(project(clip));
+            const bool danger = rival.hint == Hint::Danger;
+            const auto accent = danger ? glm::vec4(0.83f, 0.16f, 0.17f, 1) :
+                rival.shield ? glm::vec4(0.10f, 0.40f, 0.78f, 1) :
+                rival.hint == Hint::Prey ? glm::vec4(0.015f, 0.43f, 0.32f, 1) :
+                glm::vec4(0.24f, 0.28f, 0.53f, 1);
+            std::string detail = danger ? "DANGER" : rival.hint == Hint::Prey ? "PREY" : "";
+            if (rival.shield) {
+                detail += danger ? " / SHIELD" : "SHIELD";
+            }
+            if (outside) {
+                if (!detail.empty()) {
+                    detail += "  ";
+                }
+                detail += std::to_string(int(std::min(9999.0f, rival.distance + 0.5f))) + "M";
+            }
+            const glm::vec2 size{outside ? 0.18f : 0.15f, detail.empty() ? 0.042f : 0.079f};
+            glm::vec2 center, direction{};
+            if (outside) {
+                // Keep directions unmirrored for points behind a perspective camera.
+                auto ray = glm::vec2(clip) * half - (viewport.Center() - 0.5f) * clip.w;
+                if (glm::length(ray) < 0.0001f) {
+                    ray = {0, -1};
+                }
+                direction = glm::normalize(ray * glm::vec2(16, 9));
+                const auto bounds = glm::max((area.size - size) * 0.5f, glm::vec2(0.001f));
+                const auto ratio = glm::abs(ray) / bounds;
+                center = area.Center() + ray / std::max(ratio.x, ratio.y);
+            } else {
+                const auto head = clip + viewProjection[1] * rival.headHeight;
+                center = project(head.w > 0 ? head : clip);
+                center.y += size.y * 0.5f + 0.026f;
+            }
+            const auto slot = MarkerSlot(center, size, area, occupied);
+            if (!slot) {
+                continue;
+            }
+            occupied.push_back(*slot);
+            const auto origin = slot->origin;
+            const float inset = outside ? 0.030f : 0.004f;
+            sprites.push_back({{}, origin, size, {0.02f, 0.032f, 0.08f, 0.91f}});
+            sprites.push_back({{}, origin, {inset, size.y}, accent});
+            if (outside) {
+                constexpr glm::vec2 arrowSize{0.021375f, 0.038f};
+                auto& arrow = sprites.emplace_back();
+                arrow.origin = origin + (glm::vec2(inset, size.y) - arrowSize) * 0.5f;
+                arrow.size = arrowSize;
+                arrow.primitive = StageTen::Primitive::Arrow;
+                arrow.arrowDirection = direction;
+            }
+            const auto text = origin + glm::vec2(inset, 0);
+            const float width = size.x - inset;
+            Label(sprites, rival.name + "  LV." + std::to_string(rival.level),
+                {text + glm::vec2(0, size.y - 0.042f), {width, 0.042f}}, 0.024f);
+            if (!detail.empty()) {
+                sprites.push_back({{}, text, {width, 0.037f}, accent});
+                Label(sprites, detail, {text, {width, 0.037f}}, 0.021f);
+            }
+        }
+        for (auto i = first; i < sprites.size(); ++i) {
+            sprites[i].hudAnchor = StageTen::HudAnchor::Projected;
         }
     }
 
@@ -476,6 +657,7 @@ public:
     bool showScore, touch;
     Flow flow;
     OnlinePanel* online = nullptr;
+    Rect minimap{};
     struct Glyph {
         glm::vec2 size, bearing;
         glm::vec4 uv;
@@ -522,11 +704,15 @@ bool Ui::ShowsMinimap() const
     return PlaysGame() && (!online || !online->active || online->hud.showMinimap);
 }
 
-void Ui::SyncOnline(OnlinePanel& panel, const Json& font)
+void Ui::SyncOnline(OnlinePanel& panel, const Json& scene)
 {
     auto& ui = *state;
     if (!ui.online) {
         ui.online = &panel;
+        constexpr glm::vec2 canvas{16, 9};
+        const auto map = MinimapPlacement::Make(scene.at("visual").at("minimap"), {}, canvas);
+        ui.minimap = {(map.center - 0.5f * map.dimensions) / canvas, map.dimensions / canvas};
+        const auto& font = scene.at("font");
         ui.atlas = font.at("atlas").get<std::string>();
         for (const auto& glyph : font.at("glyphs")) {
             const auto uv = Vec2(glyph.at("uvMin"));
@@ -688,12 +874,16 @@ std::vector<std::string> Ui::PreloadFiles() const
 
 std::vector<StageTen::Sprite> Ui::Draw(const StageTwo::Status& status, bool goalReached,
     const glm::mat4& viewProjection, const glm::vec3& player, glm::vec2 canvasScale,
-    const std::vector<StageTen::Sprite>& gameOverlay) const
+    const std::vector<StageTen::Sprite>& gameOverlay, glm::vec4 safeBounds) const
 {
     const auto& ui = *state;
     std::vector<StageTen::Sprite> sprites;
-    sprites.reserve(24);
     const auto screen = GetScreen();
+    if (ui.online && ui.online->active) {
+        sprites.reserve(ui.online->results ? 176 : 72 + 36 * ui.online->hud.rivals.size());
+    } else {
+        sprites.reserve(24);
+    }
     const float elapsed = static_cast<float>(ui.flow.elapsed);
     switch (screen) {
     case Screen::Title:
@@ -745,6 +935,9 @@ std::vector<StageTen::Sprite> Ui::Draw(const StageTwo::Status& status, bool goal
         break;
     case Screen::Game:
         ui.DrawHud(sprites, status, goalReached);
+        if (ui.online && ui.online->active && ui.online->playing) {
+            ui.DrawRivals(sprites, ui.online->hud, player, viewProjection, canvasScale, safeBounds);
+        }
         sprites.insert(sprites.end(), gameOverlay.begin(), gameOverlay.end());
         for (std::size_t index = 0; index < ui.effects.size(); ++index) {
             const auto name = effectNames[index];

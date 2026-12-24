@@ -46,11 +46,14 @@ void WorldView::ReadSnapshot(const JellyCore::WorldSnapshot& snapshot, const std
     next.cameraOffset = offset;
     next.camera = next.CameraTarget() + offset;
     next.cameraRotation = Rotation(data.at("cameraRotation"));
+    const auto& collider = data.at("playerCollider");
+    const float halfHeight = 0.5f * collider.at("height").get<float>();
+    const float centerY = Vec3(collider.at("center")).y;
+    next.headOffset = halfHeight + centerY;
     if (!next.tiles.empty()) {
         // The arena camera looks directly at the floor, independently of the classic scene pitch.
         next.cameraRotation = UnitySpace::ConvertRotation(glm::quatLookAtRH(glm::normalize(-offset), glm::vec3(0, 1, 0)));
-        const auto& collider = data.at("playerCollider");
-        next.footOffset = 0.5f * collider.at("height").get<float>() - Vec3(collider.at("center")).y;
+        next.footOffset = halfHeight - centerY;
     }
     for (const auto& entry : data.at("colorRules")) {
         next.goalColors.at(entry.at("type").get<std::size_t>()) =

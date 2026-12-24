@@ -28,7 +28,7 @@ StageFive::Command TouchGameUi::Update(const ScreenInput& input, double seconds,
 }
 
 std::vector<StageTen::Sprite> TouchGameUi::Draw(const StageTwo::Status& status, glm::vec2 axes, bool jumpDown,
-    bool goalReached, const glm::mat4& viewProjection, const glm::vec3& player) const
+    bool goalReached, const glm::mat4& viewProjection, const glm::vec3& player, glm::vec4 safeBounds) const
 {
     using namespace StageTen;
     std::vector<Sprite> controls;
@@ -46,5 +46,5 @@ std::vector<StageTen::Sprite> TouchGameUi::Draw(const StageTwo::Status& status, 
             Control(Primitive::Arrow, jumpCenter, jumpRadius * 0.52f, jumpDown ? background : rim, HudAnchor::BottomRight),
         };
     }
-    return ui.Draw(status, goalReached, viewProjection, player, glm::vec2(1), controls);
+    return ui.Draw(status, goalReached, viewProjection, player, glm::vec2(1), controls, safeBounds);
 }

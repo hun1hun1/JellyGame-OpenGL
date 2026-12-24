@@ -3,6 +3,7 @@
 #include "ModeRules.h"
 
 #include <algorithm>
+#include <map>
 #include <random>
 #include <stdexcept>
 #include <utility>
@@ -20,6 +21,16 @@ std::int64_t ClockMilliseconds(TimePoint time)
 std::string Nickname()
 {
     return "JELLY" + std::to_string(1000 + std::random_device{}() % 9000);
+}
+
+std::string DisplayName(const std::string& name, const std::string& id)
+{
+    // The exported HUD atlas only contains Latin letters, numbers and basic punctuation.
+    constexpr auto letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    const bool supported = name.find_first_of(letters) != std::string::npos &&
+        std::none_of(name.begin(), name.end(), [](unsigned char c) { return c >= 128; });
+    const auto& text = supported ? name : id;
+    return text.size() <= 12 ? text : text.substr(0, 5) + ".." + text.substr(text.size() - 5);
 }
 }
 
@@ -111,6 +122,12 @@ void OnlineGame::Act(const std::string& action, TimePoint now)
             mode = action;
         } else if (action == "hello") {
             Send({{"type", "chat"}, {"content", "HELLO!"}});
+        }
+    } else if (action == "nextResults" && panel.results && !panel.results->rows.empty()) {
+        auto& board = *panel.results;
+        board.first += OnlineResults::pageSize;
+        if (board.first >= board.rows.size()) {
+            board.first = 0;
         }
     } else if (match && match->Finished() && action == "room") {
         match.reset();
@@ -255,6 +272,29 @@ OnlineHud MakeOnlineHud(const WorldView& world)
     const auto players = std::to_string(world.others.size() + 1);
     hud.showClassicGoal = world.mode == "classic" && !player.clearRank;
     hud.showMinimap = world.mode != "survival";
+    hud.localHeadHeight = player.alive ? world.headOffset * player.status.modelScale : 0;
+    hud.rivals.reserve(world.others.size());
+    for (const auto& other : world.others) {
+        if (!other.alive || other.clearRank) {
+            continue;
+        }
+        auto& rival = hud.rivals.emplace_back();
+        rival.name = DisplayName(other.name, other.id);
+        rival.position = other.displayPosition;
+        rival.headHeight = world.headOffset * other.status.modelScale;
+        rival.level = other.status.level;
+        const auto delta = other.position - player.position;
+        rival.distance = glm::length(glm::vec2(delta.x, delta.z));
+        if (world.mode == "eat_battle") {
+            rival.shield = other.shieldUntilMs > world.elapsedMs;
+            // A shield prevents being eaten but its owner can still attack.
+            if (JellyCore::CanEatOnContact(other, player, world.elapsedMs)) {
+                rival.hint = OnlineHud::Rival::Hint::Danger;
+            } else if (JellyCore::CanEatOnContact(player, other, world.elapsedMs)) {
+                rival.hint = OnlineHud::Rival::Hint::Prey;
+            }
+        }
+    }
     if (world.mode == "eat_battle" || world.mode == "color_paint") {
         const auto ahead = std::count_if(world.others.begin(), world.others.end(), [&](const auto& other) {
             return JellyCore::RanksAhead(world.mode, other, player);
@@ -308,12 +348,74 @@ OnlineHud MakeOnlineHud(const WorldView& world)
     return hud;
 }
 
+OnlineResults MakeOnlineResults(const JellyCore::MatchResult& result,
+    const JellyCore::WorldSnapshot* snapshot, const std::string& localId)
+{
+    OnlineResults board;
+    board.headline = result.reason == "aborted" ? "CANCELLED" : "NO WINNER";
+    // A separate match_result can arrive without the final snapshot. Older frames
+    // still identify players, but their kill counts and other stats can be stale.
+    std::map<std::string, const JellyCore::PlayerState*> players;
+    std::string finalMode;
+    if (snapshot && snapshot->matchId == result.matchId) {
+        for (const auto& player : snapshot->players) {
+            players.emplace(player.id, &player);
+        }
+        if (snapshot->tick == result.tick) {
+            finalMode = snapshot->mode;
+        }
+    }
+    if (finalMode == "classic") {
+        board.metric = "CLEAR";
+    } else if (finalMode == "eat_battle") {
+        board.metric = "KILLS";
+    } else if (finalMode == "color_paint") {
+        board.metric = "PAINT";
+    } else if (finalMode == "survival") {
+        board.metric = "STATUS";
+    }
+    board.rows.reserve(result.standings.size());
+    for (const auto& entry : result.standings) {
+        auto& row = board.rows.emplace_back();
+        row.rank = entry.rank;
+        row.score = entry.score;
+        row.local = entry.playerId == localId;
+        row.winner = entry.playerId == result.winnerId;
+        const auto found = players.find(entry.playerId);
+        if (found == players.end()) {
+            row.name = DisplayName({}, entry.playerId);
+        } else {
+            const auto& player = *found->second;
+            row.name = DisplayName(player.name, player.id);
+            if (finalMode == "classic") {
+                row.performance = player.clearRank ? std::to_string(player.clearRank) : "-";
+            } else if (finalMode == "eat_battle") {
+                row.performance = std::to_string(player.kills);
+            } else if (finalMode == "color_paint") {
+                row.performance = std::to_string(player.paintCount);
+            } else if (finalMode == "survival") {
+                row.performance = player.alive ? "ALIVE" : "OUT";
+            }
+        }
+        if (row.winner) {
+            board.headline = "WINNER  " + row.name;
+        }
+    }
+    std::stable_sort(board.rows.begin(), board.rows.end(), [](const auto& a, const auto& b) {
+        return a.rank < b.rank;
+    });
+    return board;
+}
+
 void OnlineGame::Show()
 {
     panel.playing = match && match->Playing();
     panel.loading = match && !panel.playing && !match->Finished();
     panel.buttons.clear();
     panel.hud = {};
+    if (!match || !match->Finished()) {
+        panel.results.reset();
+    }
     panel.notice = notice;
     const auto button = [&](std::string action, std::string label, bool selected = false) {
         panel.buttons.push_back({std::move(action), std::move(label), selected});
@@ -352,6 +454,9 @@ void OnlineGame::Show()
         button("hello", "HELLO!");
     } else if (match->Finished()) {
         const auto& result = *match->Result();
+        if (!panel.results) {
+            panel.results = MakeOnlineResults(result, sessions.Snapshot(), localId);
+        }
         panel.title = "RESULTS";
         panel.detail = result.reason;
         for (const auto& entry : result.standings) {
@@ -360,6 +465,9 @@ void OnlineGame::Show()
             }
         }
         button("room", "LOBBY", true);
+        if (panel.results->rows.size() > OnlineResults::pageSize) {
+            button("nextResults", "NEXT");
+        }
     } else {
         panel.title = match->Status();
         panel.detail = match->Config().mode;

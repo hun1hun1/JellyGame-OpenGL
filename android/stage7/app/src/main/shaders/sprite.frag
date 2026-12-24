@@ -30,8 +30,13 @@ void main()
         alpha = 1.0 - smoothstep(0.5 - edge, 0.5, radius);
         if (kind == 2) alpha *= smoothstep(0.42 - edge, 0.42, radius);
     } else if (kind == 3) {
-        float x = abs(uv.x - 0.5);
-        alpha = float((uv.y < 0.5 && x < 0.14) || (uv.y >= 0.5 && x <= (1.0 - uv.y) * 0.95));
+        vec2 point = uv - 0.5;
+        vec2 direction = artworkRect.xy;
+        float x = abs(dot(point, vec2(direction.y, -direction.x)));
+        float y = dot(point, direction) + 0.5;
+        alpha = float((y >= 0.0 && y < 0.5 && x < 0.14) || (y >= 0.5 && x <= (1.0 - y) * 0.95));
+        color = vec4(params.y > 0 ? linearize(tint.rgb) : tint.rgb, tint.a * alpha);
+        return;
     }
     vec2 artworkUv = (uv - artworkRect.xy) / artworkRect.zw;
     if (params.z > 0.0) {

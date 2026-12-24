@@ -58,12 +58,19 @@ float BattleSpeed(float base, float scale)
     return base / (1.0f + 0.032f * (std::max(2.0f, scale) - 2.0f));
 }
 
-bool CanEat(const PlayerState& attacker, const PlayerState& victim, Counter nowMs)
+bool CanEatOnContact(const PlayerState& attacker, const PlayerState& victim, Counter nowMs)
 {
     const auto& a = attacker.status;
     const auto& b = victim.status;
     return attacker.alive && victim.alive && attacker.id != victim.id && victim.shieldUntilMs <= nowMs &&
-        (a.level > b.level || a.modelScale >= b.modelScale * 1.12f) &&
+        (a.level > b.level || a.modelScale >= b.modelScale * 1.12f);
+}
+
+bool CanEat(const PlayerState& attacker, const PlayerState& victim, Counter nowMs)
+{
+    const auto& a = attacker.status;
+    const auto& b = victim.status;
+    return CanEatOnContact(attacker, victim, nowMs) &&
         Near(attacker.position, victim.position, std::max(2.4f, (a.modelScale + b.modelScale) * 0.55f),
             std::max(3.5f, std::max(a.modelScale, b.modelScale) * 1.15f));
 }

@@ -2,6 +2,7 @@
 #include "GameAudio.h"
 #include "GameUi.h"
 #include "MinimapPlacement.h"
+#include "ModeRules.h"
 #include "ScreenLayout.h"
 
 #include <ixwebsocket/IXHttpServer.h>
@@ -100,6 +101,172 @@ void CheckHudData(const Json& play, const Json& recording)
     Check(hud.showClassicGoal && hud.rank.empty() && hud.objective.empty(), "Stale rank on restart");
 }
 
+void CheckRivalsAndResults()
+{
+    using Hint = OnlineHud::Rival::Hint;
+    WorldView world;
+    world.mode = "eat_battle";
+    world.headOffset = 0.75f;
+    auto& me = world.player;
+    me.id = "me";
+    auto& rival = world.others.emplace_back(PlayerState{});
+    rival.id = "other";
+    rival.name = "Bear";
+    rival.position = {30, 0, 40};
+    rival.displayPosition = {10, 0, 25};
+    rival.status.modelScale = 2.24f;
+    rival.shieldUntilMs = 1000;
+    auto marker = MakeOnlineHud(world).rivals.at(0);
+    Check(marker.name == "Bear" && marker.position == rival.displayPosition && marker.distance == 50 &&
+        marker.headHeight == world.headOffset * rival.status.modelScale, "Wrong marker position or distance");
+    Check(marker.hint == Hint::Danger && marker.shield && !CanEat(rival, me, 0),
+        "Threat on contact was mistaken for an actual kill");
+    me.shieldUntilMs = 1500;
+    Check(MakeOnlineHud(world).rivals.at(0).hint == Hint::None, "Shielded local player threatened");
+    world.elapsedMs = 1000;
+    rival.status.modelScale = 2;
+    me.status.level = 2;
+    marker = MakeOnlineHud(world).rivals.at(0);
+    Check(!marker.shield && marker.hint == Hint::Prey, "Shield expiration or protected attack incorrect");
+    me.alive = false;
+    Check(MakeOnlineHud(world).rivals.at(0).hint == Hint::None, "Dead player could attack");
+    me.alive = true;
+    rival.alive = false;
+    Check(MakeOnlineHud(world).rivals.empty(), "Eliminated player marked");
+    rival.alive = true;
+    rival.shieldUntilMs = 2000;
+    world.mode = "classic";
+    marker = MakeOnlineHud(world).rivals.at(0);
+    Check(!marker.shield && marker.hint == Hint::None, "Battle state leaked to classic");
+    rival.clearRank = 1;
+    Check(MakeOnlineHud(world).rivals.empty(), "Cleared player still targeted");
+    rival.clearRank = 0;
+    rival.name = u8"젤리";
+    Check(MakeOnlineHud(world).rivals.at(0).name == "other", "Unsupported glyphs did not fall back to ID");
+    world.others.clear();
+    Check(MakeOnlineHud(world).rivals.empty(), "Departed player still targeted");
+
+    WorldSnapshot last;
+    last.matchId = "round";
+    last.tick = 73;
+    last.mode = "eat_battle";
+    last.players = {{"me", "Local"}, {"other", "Bear"}, {"third", "Third"}};
+    last.players[1].kills = 3;
+    MatchResult result{"round", "time", 73,
+        {{"other", 1500, 1}, {"fourth", 0, 4}, {"me", 1200, 2}, {"third", 300, 3}}, "other"};
+    auto board = MakeOnlineResults(result, &last, "me");
+    Check(board.rows.size() == 4 && board.rows[0].winner && board.rows[0].performance == "3" &&
+        board.rows[1].local && board.rows[1].score == 1200 && board.rows[1].rank == 2 &&
+        board.rows[3].name == "fourth" && board.headline == "WINNER  Bear", "Four-player standings incorrect");
+    last.mode = "classic";
+    last.players[1].clearRank = 1;
+    Check(MakeOnlineResults(result, &last, "me").rows[0].performance == "1", "Clear rank missing");
+    last.mode = "color_paint";
+    last.players[1].paintCount = 15;
+    Check(MakeOnlineResults(result, &last, "me").rows[0].performance == "15", "Paint count missing");
+    last.mode = "survival";
+    last.players[0].alive = false;
+    Check(MakeOnlineResults(result, &last, "me").rows[1].performance == "OUT", "Elimination missing");
+    last.tick = 72;
+    board = MakeOnlineResults(result, &last, "me");
+    Check(board.metric.empty() && board.rows[0].performance.empty() && board.rows[0].name == "Bear",
+        "Older snapshot was used as a source of final stats");
+    last.matchId = "old";
+    Check(MakeOnlineResults(result, &last, "me").rows[0].name == "other", "Another match supplied names");
+    result.winnerId.clear();
+    result.reason = "eliminated";
+    board = MakeOnlineResults(result, nullptr, "me");
+    Check(board.headline == "NO WINNER" && !board.rows[0].winner && board.rows[1].local,
+        "A draw with no final snapshot promoted a winner");
+}
+
+void CheckMarkerLayout(Ui& ui, OnlinePanel& panel, const Json& map, bool touch)
+{
+    using namespace StageTen;
+    panel.hud = {};
+    panel.hud.showMinimap = true;
+    panel.hud.showClassicGoal = true;
+    panel.hud.localHeadHeight = 0.2f;
+    StageTwo::Status status;
+    status.targetType = StageTwo::ColorType::Red;
+    status.targetLevel = 4;
+    panel.hud.rivals = {{"Amber", {}, 0, 10, 1}, {"Mint", {}, 0, 15, 3}, {"Coral", {}, 0, 32, 5}};
+    panel.hud.rivals[1].hint = OnlineHud::Rival::Hint::Danger;
+    panel.hud.rivals[2].shield = true;
+    const auto verify = [&](const ScreenLayout& layout, glm::vec2 point, bool outside) {
+        const auto scale = touch ? glm::vec2(1) : layout.ui.size / layout.surfaceSize;
+        const auto bottom = touch ? layout.HudOffset(HudAnchor::BottomLeft) : glm::vec2(0);
+        const auto top = glm::vec2(1) + (touch ? layout.HudOffset(HudAnchor::TopRight) : glm::vec2(0));
+        const auto projection = touch ? layout.WorldToUiClip() : glm::mat4(1);
+        for (auto& rival : panel.hud.rivals) {
+            rival.position = {point, 0};
+        }
+        const auto sprites = ui.Draw(status, false, projection, {}, scale, {}, {bottom, top});
+        const auto minimap = MinimapPlacement::Make(map, {}, layout.ui.size);
+        const auto separated = [](glm::vec2 a, glm::vec2 b, glm::vec2 size) {
+            const auto gap = glm::abs(a - b) - size * 0.5f;
+            return gap.x >= 0 || gap.y >= 0;
+        };
+        std::vector<Sprite> plates;
+        int arrows = 0;
+        for (const auto& sprite : sprites) {
+            if (sprite.hudAnchor != HudAnchor::Projected) {
+                continue;
+            }
+            if (sprite.primitive == Primitive::Arrow) {
+                ++arrows;
+                Check(glm::dot(sprite.arrowDirection, glm::normalize(point * layout.surfaceSize)) > 0.99f,
+                    "Arrow does not point towards off-screen player");
+            }
+            if (sprite.primitive != Primitive::Rectangle || sprite.tint.a == 1) {
+                continue;
+            }
+            const auto first = layout.ui.ToSurface(sprite.origin + glm::vec2(0, sprite.size.y));
+            const auto end = first + sprite.size * layout.ui.size;
+            Check(glm::all(glm::greaterThanEqual(first, layout.safe.origin)) &&
+                glm::all(glm::lessThanEqual(end, layout.safe.origin + layout.safe.size)), "Marker clipped");
+            const auto center = sprite.origin + sprite.size * 0.5f;
+            const auto local = layout.ui.ToCanvas(layout.surfaceSize * 0.5f);
+            Check(separated(center, local, sprite.size + glm::vec2(9.0f / 16, 1) *
+                (panel.hud.localHeadHeight * layout.surfaceSize.y / layout.ui.size.y)), "Marker covers local player");
+            for (const auto& fixed : sprites) {
+                if (fixed.hudAnchor == HudAnchor::TopLeft) {
+                    const auto offset = touch ? layout.HudOffset(HudAnchor::TopLeft) : glm::vec2(0);
+                    Check(separated(center, fixed.origin + offset + fixed.size * 0.5f, sprite.size + fixed.size),
+                        "Marker covers classic objective");
+                }
+            }
+            Check(separated(center, minimap.center / layout.ui.size + (top - 1.0f),
+                sprite.size + minimap.dimensions / layout.ui.size), "Marker overlaps map");
+            if (touch) {
+                Check(separated(center, bottom + moveCenter, sprite.size + moveRadius * 2.0f) &&
+                    separated(center, glm::vec2(top.x - 1, bottom.y) + jumpCenter, sprite.size + jumpRadius * 2.0f),
+                    "Marker overlaps controls");
+            }
+            for (const auto& plate : plates) {
+                Check(separated(center, plate.origin + plate.size * 0.5f, sprite.size + plate.size),
+                    "Stacked player labels overlap");
+            }
+            plates.push_back(sprite);
+        }
+        Check(plates.size() == 3 && arrows == (outside ? 3 : 0), "Marker lost or wrong off-screen state");
+    };
+    for (const auto size : {glm::vec2(1280, 720), glm::vec2(1024, 768), glm::vec2(2340, 1080),
+            glm::vec2(3840, 1080)}) {
+        const auto layout = ScreenLayout::Make(size, {{}, size});
+        for (auto point : {glm::vec2(0), glm::vec2(0.96f, 0.3f), glm::vec2(-0.7f, -0.55f),
+                glm::vec2(2, 0), glm::vec2(-3, 1), glm::vec2(-0.78f, 0.35f), glm::vec2(0, -2), glm::vec2(0, 2)}) {
+            verify(layout, point, glm::any(glm::greaterThan(glm::abs(point), glm::vec2(1))));
+        }
+    }
+    if (touch) {
+        const auto cutout = ScreenLayout::Make({2340, 1080}, {{81, 144}, {2115, 936}},
+            CanvasViewport{{81, 0}, {2259, 1080}});
+        verify(cutout, {0.85f, 0}, false);
+        verify(cutout, {-2, -1}, true);
+    }
+}
+
 void CheckHudLayout(const std::vector<StageTen::Sprite>& sprites, const Json& map, bool showMap, bool touch)
 {
     using namespace StageTen;
@@ -161,7 +328,8 @@ void CheckUi(const ContentSource& content, const Json& play)
         const auto sync = [&] {
             game.Update(Clock::now(), {}, true, {});
             // The UI must own the glyph metrics after the supplied JSON is released.
-            ui.SyncOnline(game.panel, Json(play.at("font")));
+            ui.SyncOnline(game.panel, Json{{"font", play.at("font")},
+                {"visual", {{"minimap", play.at("visual").at("minimap")}}}});
         };
         const auto click = [&](glm::vec2 point) {
             ui.Update({point, true, false, false, true}, 0.016, false);
@@ -179,7 +347,7 @@ void CheckUi(const ContentSource& content, const Json& play)
         game.panel.playing = true;
         WorldView world;
         game.panel.hud = MakeOnlineHud(world);
-        ui.SyncOnline(game.panel, play.at("font"));
+        ui.SyncOnline(game.panel, play);
         StageTwo::Status status;
         status.targetType = static_cast<StageTwo::ColorType>(0);
         status.targetLevel = 4;
@@ -198,12 +366,12 @@ void CheckUi(const ContentSource& content, const Json& play)
         for (const auto* mode : {"eat_battle", "color_paint", "classic", "survival", "classic"}) {
             game.panel.playing = false;
             game.panel.hud = {};
-            ui.SyncOnline(game.panel, play.at("font"));
+            ui.SyncOnline(game.panel, play);
             Check(!ui.ShowsMinimap(), "Map visible in the lobby");
             world.mode = mode;
             game.panel.playing = true;
             game.panel.hud = MakeOnlineHud(world);
-            ui.SyncOnline(game.panel, play.at("font"));
+            ui.SyncOnline(game.panel, play);
             const auto draw = ui.Draw(status, true, glm::mat4(1), {}, glm::vec2(1));
             const bool classic = world.mode == "classic";
             Check(std::any_of(draw.begin(), draw.end(), [&](const auto& sprite) {
@@ -215,6 +383,18 @@ void CheckUi(const ContentSource& content, const Json& play)
             Check(ui.ShowsMinimap() == (world.mode != "survival"), "Incorrect minimap visibility");
             CheckHudLayout(draw, play.at("visual").at("minimap"), ui.ShowsMinimap(), touch);
         }
+        CheckMarkerLayout(ui, game.panel, play.at("visual").at("minimap"), touch);
+        game.panel.playing = false;
+        game.panel.results.emplace().rows.resize(4);
+        game.panel.buttons = {{"room", "LOBBY"}, {"back", "LEAVE"}};
+        ui.SyncOnline(game.panel, play);
+        const auto board = ui.Draw({}, false, glm::mat4(1), {}, glm::vec2(1));
+        Check(std::none_of(board.begin(), board.end(), [](const auto& sprite) {
+            return sprite.hudAnchor == StageTen::HudAnchor::Projected;
+        }), "Rival on result screen");
+        ui.Update({{0.5f, 0.17f}, true, false, false, true}, 0.016, false);
+        ui.Update({{0.5f, 0.17f}, false, false, false, false}, 0.016, false);
+        Check(game.panel.action == "room", "Result lobby button did not move with table");
         sync();
         click({0.38f, 0.2f});
         Check(game.panel.detail.empty(), "Address clear button failed");
@@ -609,6 +789,18 @@ void Round(const ContentSource& content, const Json& scene, Json config, const s
     now += 20ms;
     step();
     until([&] { return room.result && b.panel.title == "RESULTS"; }, "Missing final result");
+    for (const auto* app : {&a, &b}) {
+        Check(app->panel.results && app->panel.results->rows.size() == room.result->standings.size() &&
+            app->panel.hud.rivals.empty(), "Final player table missing or gameplay markers visible");
+        const auto& rows = app->panel.results->rows;
+        Check(std::count_if(rows.begin(), rows.end(), [](const auto& row) { return row.local; }) == 1,
+            "Result missing local participant");
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            const auto& entry = room.result->standings[i];
+            Check(rows[i].rank == entry.rank && rows[i].score == entry.score &&
+                rows[i].winner == (entry.playerId == room.result->winnerId), "Host and guest results differ");
+        }
+    }
     hostUnfocused = false;
     Check(b.panel.hud.stats.empty() && b.panel.hud.rank.empty() && !b.panel.hud.showMinimap,
         "Gameplay HUD survived the result transition");
@@ -644,6 +836,7 @@ void Round(const ContentSource& content, const Json& scene, Json config, const s
     a.panel.action = b.panel.action = "room";
     step();
     Check(!host.Snapshot() && !guest.Snapshot(), "Match not released");
+    Check(!a.panel.results && !b.panel.results, "Previous results survived lobby return");
     Check(!b.LastReceipt().count, "Snapshot timing leaked across matches");
     Check(!a.CanPrepareWorld() && !b.CanPrepareWorld(), "Preparation leaked into the lobby");
     room.Both(assignment);
@@ -696,6 +889,7 @@ void Round(const ContentSource& content, const Json& scene, Json config, const s
         room.Send("host", leave);
         room.Send("host", leave);
         until([&] { return host.GetWorldView().others.empty(); }, "Concurrent departures leaked players");
+        Check(a.panel.hud.rivals.empty(), "Departed players left stale labels");
         return;
     }
     if (mode == "color_paint") {
@@ -753,6 +947,7 @@ int main(int argc, char** argv)
         const ContentSource content{std::filesystem::u8path(argv[1])};
         const auto play = content.ReadJson("play.json");
         CheckHudData(play, StageAsset::ReadJson(std::filesystem::u8path(argv[2]) / "playback.json"));
+        CheckRivalsAndResults();
         CheckUi(content, play);
         const auto config = StageAsset::ReadJson(std::filesystem::u8path(argv[2]) / "protocol.json").at("config");
         for (const std::string mode : {"classic", "survival", "color_paint", "eat_battle"}) {

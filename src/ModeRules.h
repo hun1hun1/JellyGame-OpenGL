@@ -12,6 +12,7 @@ struct SurvivalPattern {
 
 SurvivalPattern Pattern(int cycle);
 float BattleSpeed(float base, float scale);
+bool CanEatOnContact(const PlayerState& attacker, const PlayerState& victim, Counter nowMs);
 bool CanEat(const PlayerState& attacker, const PlayerState& victim, Counter nowMs);
 bool SupportedMode(const std::string& mode);
 bool RanksAhead(const std::string& mode, const PlayerState& a, const PlayerState& b);

@@ -368,7 +368,7 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
     std::optional<StageFive::OnlineGame> online;
     if (presentation && capture.empty() && snapshots.empty() && !hostReplay) {
         online.emplace(sessions, StageAsset::ContentSource(root));
-        presentation->SyncOnline(online->panel, scene.at("font"));
+        presentation->SyncOnline(online->panel, scene);
     }
 #endif
     const auto onEvent = [&](std::string_view event, std::size_t value) {
@@ -526,7 +526,7 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
                     online->Update(updateStart, frameInput.game, worldPrepared, onEvent);
                 }
                 onlineTime = Clock::now() - updateStart;
-                presentation->SyncOnline(online->panel, scene.at("font"));
+                presentation->SyncOnline(online->panel, scene);
                 onlineActive = online->panel.active;
                 if (!wasPlaying && online->panel.playing) {
                     firstOnlineDraw = true;

@@ -234,7 +234,7 @@ int main(int, char**)
         if (std::filesystem::exists(recording)) {
             playback.emplace(StageAsset::ReadJson(recording), play);
         } else {
-            ui.SyncOnline(online.panel, play.at("font"));
+            ui.SyncOnline(online.panel, play);
         }
         const auto prepareSimulation = [&] {
             if (sessions.GetOffline() || playback) {
@@ -477,7 +477,7 @@ int main(int, char**)
             if (inputGeneration != eventGeneration || suspended != nowSuspended) {
                 if (online.panel.active && (!active || inputGeneration != eventGeneration)) {
                     online.Background();
-                    ui.SyncOnline(online.panel, play.at("font"));
+                    ui.SyncOnline(online.panel, play);
                 }
                 profiler.ResetFrame();
                 inputGeneration = eventGeneration;
@@ -497,7 +497,7 @@ int main(int, char**)
                 // A system overlay can take window focus without backgrounding the app.
                 if (active && online.panel.active) {
                     online.UpdateUnfocused(std::chrono::steady_clock::now());
-                    ui.SyncOnline(online.panel, play.at("font"));
+                    ui.SyncOnline(online.panel, play);
                 }
                 frameLimiter.Reset();
                 performance.ResetMeasurements();
@@ -657,7 +657,7 @@ int main(int, char**)
                             ui.HandleEvent(event, value);
                         });
                 }
-                ui.SyncOnline(online.panel, play.at("font"));
+                ui.SyncOnline(online.panel, play);
                 if (before != ui.GetScreen()) {
                     clearInput();
                     applyLayout();
@@ -702,7 +702,9 @@ int main(int, char**)
                 const ProfileScope profile(ProfilePhase::UiPrepare);
                 const auto uiProjection = showWorld ?
                     layout.WorldToUiClip() * renderer.ViewProjection(world, layout.WorldAspect()) : glm::mat4(1);
-                return ui.Draw(status, controls.Axes(), controls.JumpHeld(), goalReached, uiProjection, player);
+                const glm::vec4 bounds(layout.HudOffset(StageTen::HudAnchor::BottomLeft),
+                    glm::vec2(1) + layout.HudOffset(StageTen::HudAnchor::TopRight));
+                return ui.Draw(status, controls.Axes(), controls.JumpHeld(), goalReached, uiProjection, player, bounds);
             }();
             double swapWaitMs = 0;
             const auto worldScalePercent = profileScale.value_or(settings.scalePercent);

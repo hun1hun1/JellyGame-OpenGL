@@ -55,6 +55,7 @@ public:
     std::optional<JellyCore::MatchResult> result;
     JellyCore::PlayerState player;
     std::vector<RemotePlayer> others;
+    float headOffset = 0;
     glm::vec3 camera{}, cameraOffset{};
     glm::quat cameraRotation{1, 0, 0, 0};
     std::array<glm::ivec3, 6> goalColors{};

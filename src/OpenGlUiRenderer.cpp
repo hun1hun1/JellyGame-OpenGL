@@ -56,7 +56,12 @@ public:
         }
         material.offset = glm::vec2(sprite.uvRect);
         material.scale = {sprite.uvRect.z, sprite.uvRect.w};
-        program.Apply(model, material, sprite.primitive == StageTen::Primitive::Glyph ? 2 : material.texture ? 1 : 0);
+        if (sprite.primitive == StageTen::Primitive::Arrow) {
+            material.offset = sprite.arrowDirection;
+            program.Apply(model, material, 3);
+        } else {
+            program.Apply(model, material, sprite.primitive == StageTen::Primitive::Glyph ? 2 : material.texture ? 1 : 0);
+        }
         quad.Draw(0);
     }
 
@@ -102,9 +107,9 @@ Command Presentation::Update(const ScreenInput& input, double seconds, bool bloc
     return state->ui.Update(input, seconds, blockGameActions);
 }
 
-void Presentation::SyncOnline(OnlinePanel& panel, const StageAsset::Json& font)
+void Presentation::SyncOnline(OnlinePanel& panel, const StageAsset::Json& scene)
 {
-    state->ui.SyncOnline(panel, font);
+    state->ui.SyncOnline(panel, scene);
 }
 
 void Presentation::ShowResult(int stars)

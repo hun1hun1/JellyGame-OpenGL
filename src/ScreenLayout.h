@@ -111,6 +111,7 @@ struct ScreenLayout {
         case HudAnchor::TopRight: return {trailing.x, -leading.y};
         case HudAnchor::BottomLeft: return {leading.x, -trailing.y};
         case HudAnchor::BottomRight: return {trailing.x, -trailing.y};
+        case HudAnchor::Projected:
         case HudAnchor::None: return {};
         }
         return {};

@@ -180,10 +180,15 @@ layout(location = 0) in vec3 position;
 layout(location = 1) in vec2 uv;
 uniform mat4 mvp;
 uniform vec2 uvScale, uvOffset;
+uniform int mode;
 out vec2 textureUv;
 void main()
 {
     textureUv = uv * uvScale + uvOffset;
+    if (mode == 3) {
+        vec2 point = uv - 0.5;
+        textureUv = vec2(dot(point, vec2(uvOffset.y, -uvOffset.x)), dot(point, uvOffset)) + 0.5;
+    }
     gl_Position = mvp * vec4(position, 1.0);
 }
 )";
@@ -199,6 +204,11 @@ void main()
         color = tint;
     } else if (mode == 1) {
         color = texture(image, textureUv) * tint;
+    } else if (mode == 3) {
+        float x = abs(textureUv.x - 0.5);
+        float y = textureUv.y;
+        float alpha = float((y >= 0.0 && y < 0.5 && x < 0.14) || (y >= 0.5 && x <= (1.0 - y) * 0.95));
+        color = vec4(tint.rgb, tint.a * alpha);
     } else {
         float distanceValue = texture(image, textureUv).a;
         float width = max(fwidth(distanceValue) * 0.5, 0.006);

@@ -5,6 +5,8 @@
 
 namespace StageFive {
 OnlineHud MakeOnlineHud(const WorldView& world);
+OnlineResults MakeOnlineResults(const JellyCore::MatchResult& result,
+    const JellyCore::WorldSnapshot* snapshot, const std::string& localId);
 
 class OnlineGame {
 public:
