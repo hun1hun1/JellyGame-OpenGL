@@ -1,0 +1,23 @@
+name: Notify JellyPang
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  notify:
+    if: github.repository == 'hun1hun1/JellyGame-OpenGL' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Request immediate sync when configured
+        env:
+          GH_TOKEN: ${{ secrets.JELLYPANG_TOKEN }}
+        run: |
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo 'JELLYPANG_TOKEN is unset. JellyPang will sync on its schedule.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          gh api --method POST repos/whalsgurdlsep/JellyPang/dispatches -f event_type=jellygame-updated
