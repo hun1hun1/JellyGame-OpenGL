@@ -50,8 +50,9 @@ Replay Run(const ContentSource& content, const MatchConfig& config, int fps, Jso
         }
         if (frame == fps * 5 / 2) {
             const auto view = core.GetSnapshot();
-            Require(view.players.at(0).motion == MoveMode::Jump && view.players.at(0).lastJumpId == 1 &&
-                view.players.at(1).motion != MoveMode::Jump && view.players.at(1).lastJumpId == 0,
+            Require(view.players.at(0).id == "b" && view.players.at(1).id == "a", "Snapshot lost registration order");
+            Require(view.players.at(1).motion == MoveMode::Jump && view.players.at(1).lastJumpId == 1 &&
+                view.players.at(0).motion != MoveMode::Jump && view.players.at(0).lastJumpId == 0,
                 "Jump leaked to second player");
         }
         const auto now = start + std::chrono::nanoseconds(1000000000LL * (frame + 1) / fps);

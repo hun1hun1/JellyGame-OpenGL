@@ -29,6 +29,7 @@ public:
     void Update(TimePoint now, const StageTwo::Input& input, bool assetsReady, const StageTwo::EventSink& report);
     void Notify(const std::string& type);
     void SetTransit(std::chrono::milliseconds value) { transit = value; }
+    std::optional<TimePoint> StartAt() const { return start; }
     bool IsHost() const { return localId == hostId; }
     bool RoutesReady() const;
     bool Playing() const { return started && sessions.Snapshot() && !Finished() && !finalDeadline; }

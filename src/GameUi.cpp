@@ -58,11 +58,42 @@ Rect PanelButton(std::size_t index, const OnlinePanel& panel)
     if (panel.results) {
         return {{count == 2 ? 0.36f : 0.21f + index * 0.30f, 0.13f}, {0.28f, 0.085f}};
     }
+    if (panel.editingName) {
+        if (index >= 36) {
+            return {{0.146f + (index - 36) * 0.24f, 0.179f}, {0.228f, 0.075f}};
+        }
+        return {{0.146f + (index % 9) * 0.08f, 0.558f - (index / 9) * 0.097f}, {0.068f, 0.082f}};
+    }
+    if (panel.voting) {
+        return {{0.145f + (index % 2) * 0.36f, 0.438f - (index / 2) * 0.22f}, {0.35f, 0.19f}};
+    }
+    if (!panel.roster.empty()) {
+        return {{0.32f, 0.15f}, {0.36f, 0.105f}};
+    }
     const bool keypad = count > 7;
     const int columns = keypad ? 4 : 2;
     const float width = 0.72f / columns;
     return {{0.146f + (index % columns) * width, 0.53f - (index / columns) * 0.125f},
         {width - 0.012f, 0.10f}};
+}
+
+struct ModeCard {
+    glm::vec4 accent;
+    const char* objective;
+};
+
+ModeCard CardFor(const std::string& mode)
+{
+    if (mode == "classic") {
+        return {{0.204f, 0.827f, 0.600f, 1}, "MATCH COLOR AND SIZE"};
+    }
+    if (mode == "eat_battle") {
+        return {{0.984f, 0.443f, 0.522f, 1}, "EAT SMALLER PLAYERS"};
+    }
+    if (mode == "survival") {
+        return {{0.961f, 0.620f, 0.043f, 1}, "LAST ONE STANDING"};
+    }
+    return {{0.659f, 0.333f, 0.969f, 1}, "PAINT THE MOST BEARS"};
 }
 
 // Both renderers project into the 16:9 canvas, which can be smaller than the visible world.
@@ -433,6 +464,35 @@ public:
         }
     }
 
+    void DrawRoulette(std::vector<StageTen::Sprite>& sprites, const OnlinePanel::Roulette& draw) const
+    {
+        if (draw.tickets.empty()) {
+            return;
+        }
+        constexpr glm::vec4 gold{1.0f, 0.81f, 0.20f, 1};
+        const int center = static_cast<int>(std::floor(draw.center));
+        for (int index = std::max(0, center - 2); index <= center + 3; ++index) {
+            const float x = 0.5f + (index - draw.center) * 0.152f;
+            if (x < 0.09f || x > 0.91f) {
+                continue;
+            }
+            const auto& tile = draw.tickets[index % draw.tickets.size()];
+            const bool won = draw.landed && index == draw.landing;
+            const float y = won ? 0.36f : 0.335f;
+            const auto accent = CardFor(tile.modeId).accent;
+            sprites.push_back({{}, {x - 0.072f, y}, {0.144f, 0.208f}, won ? gold : accent});
+            sprites.push_back({{}, {x - 0.069f, y + 0.006f}, {0.138f, 0.183f},
+                won ? glm::vec4(0.32f, 0.21f, 0.075f, 1) : glm::vec4(0.10f, 0.12f, 0.24f, 1)});
+            Label(sprites, tile.modeId, {{x - 0.07f, y + 0.094f}, {0.14f, 0.088f}}, 0.033f);
+            Label(sprites, tile.playerName, {{x - 0.07f, y + 0.02f}, {0.14f, 0.06f}}, 0.024f);
+        }
+        sprites.push_back({{}, {0.497f, 0.575f}, {0.006f, 0.051f}, gold});
+        sprites.push_back({{}, {0.485f, 0.616f}, {0.030f, 0.014f}, gold});
+        sprites.push_back({{}, {0.497f, 0.281f}, {0.006f, 0.046f}, gold});
+        Label(sprites, draw.landed ? "WINNING TICKET" : "ONE TICKET PER VOTE",
+            {{0.20f, 0.161f}, {0.60f, 0.082f}}, 0.034f);
+    }
+
     void DrawPanel(std::vector<StageTen::Sprite>& sprites) const
     {
         DrawLayer(sprites, "menu");
@@ -443,10 +503,40 @@ public:
         } else {
             Label(sprites, online->detail, {{0.14f, 0.68f}, {0.72f, 0.10f}}, 0.045f);
         }
-        Label(sprites, online->notice, {{0.1f, 0.04f}, {0.8f, 0.08f}}, 0.032f);
+        if (online->progress > 0) {
+            sprites.push_back({{}, {0.145f, 0.65f}, {0.71f, 0.012f}, {0.17f, 0.2f, 0.36f, 1}});
+            sprites.push_back({{}, {0.145f, 0.65f}, {0.71f * online->progress, 0.012f}, {0.22f, 0.86f, 0.7f, 1}});
+        }
+        if (online->roulette) {
+            DrawRoulette(sprites, *online->roulette);
+        } else if (!online->countdown.empty()) {
+            Label(sprites, online->countdown, {{0.15f, 0.24f}, {0.70f, 0.36f}}, 0.22f);
+        }
+        for (std::size_t i = 0; i < online->roster.size(); ++i) {
+            const auto& [name, ready] = online->roster[i];
+            const Rect slot{{0.145f + (i % 2) * 0.36f, 0.48f - (i / 2) * 0.146f}, {0.35f, 0.114f}};
+            Button(sprites, name + (ready ? "   READY" : "   WAITING"), slot, ready);
+        }
+        // The profiling build reserves the bottom center for its Android overlay.
+        const bool keypad = online->buttons.size() > 7;
+        const bool resultActions = online->results && online->buttons.size() > 1;
+        const float noticeY = keypad ? 0.77f : resultActions ? 0.216f : 0.175f;
+        Label(sprites, online->notice, {{0.1f, noticeY}, {0.8f, 0.05f}}, 0.032f);
         for (std::size_t i = 0; i < online->buttons.size(); ++i) {
             const auto& item = online->buttons[i];
-            Button(sprites, item.label, PanelButton(i, *online), item.selected || pressed == item.action);
+            const auto rect = PanelButton(i, *online);
+            const bool selected = item.selected || pressed == item.action;
+            if (online->voting && item.action != "back") {
+                const auto card = CardFor(item.action);
+                const auto x = rect.origin.x, y = rect.origin.y;
+                sprites.push_back({{}, rect.origin, rect.size, card.accent});
+                const auto fill = selected ? glm::vec4(0.16f, 0.29f, 0.44f, 1) : glm::vec4(0.1f, 0.12f, 0.24f, 1);
+                sprites.push_back({{}, {x + 0.004f, y + 0.006f}, {0.342f, selected ? 0.155f : 0.174f}, fill});
+                Label(sprites, item.label + (selected ? "  /  MY VOTE" : ""), {{x, y + 0.08f}, {0.35f, 0.082f}}, 0.036f);
+                Label(sprites, card.objective, {{x, y + 0.012f}, {0.35f, 0.065f}}, 0.025f);
+            } else {
+                Button(sprites, item.label, rect, selected);
+            }
         }
     }
 

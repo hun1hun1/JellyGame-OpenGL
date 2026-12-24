@@ -228,7 +228,7 @@ int main(int, char**)
         // The first test round uses the same seed as the Windows reference capture.
         const std::uint32_t seed = muted ? 47u : static_cast<std::uint32_t>(SDL_GetTicksNS()) + 1u;
         StageFive::ClientSessionController sessions(play);
-        StageFive::OnlineGame online(sessions, content);
+        StageFive::OnlineGame online(sessions, content, userFiles);
         std::optional<StageFive::SnapshotPlayback> playback;
         const auto recording = userDirectory / "core-playback.json";
         if (std::filesystem::exists(recording)) {

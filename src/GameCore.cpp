@@ -3,6 +3,7 @@
 
 #ifdef JELLYGAME_MULTIPLAYER
 #include "MultiplayerWorld.h"
+#include "ColorPaintArena.h"
 #endif
 
 #include <algorithm>
@@ -82,6 +83,7 @@ void GameCore::Initialize(const StageAsset::ContentSource& content, const MatchC
     modes.reset();
     phase = Phase::Empty;
     players.clear();
+    playerOrder.clear();
     tick = nextEvent = 0;
     events.clear();
     result = {};
@@ -100,12 +102,17 @@ void GameCore::Initialize(const StageAsset::ContentSource& content, const MatchC
     if (config.mode != "classic") {
         throw std::invalid_argument("Host modes require a Jolt build");
     }
+#else
+    paint.reset();
+    if (config.mode == "color_paint") {
+        paint = std::make_unique<ColorPaintArena>(scene, config.seed);
+        scene["jellies"] = Json::array();
+        scene["map"]["machines"] = Json::array();
+    }
 #endif
     if (config.mode == "survival") {
         scene["wholeMap"] = false;
         scene["colliders"] = scene["world"] = scene["jellies"] = Json::array();
-    } else if (config.mode == "color_paint") {
-        scene["map"]["machines"] = Json::array();
     }
     clock.emplace(config.fixedSeconds, scene.at("maximumSeconds").get<double>());
     lastTime.reset();
@@ -128,6 +135,7 @@ bool GameCore::AddPlayer(const std::string& id, const std::string& name)
         return false;
     }
     players.emplace(id, Participant{name});
+    playerOrder.push_back(id);
     return true;
 }
 
@@ -141,6 +149,7 @@ bool GameCore::RemovePlayer(const std::string& id)
     }
     world->RemovePlayer(id);
     players.erase(id);
+    playerOrder.erase(std::find(playerOrder.begin(), playerOrder.end(), id));
     if (modes) {
         modes->Leave(id);
         if (phase == Phase::Playing && modes->Finished()) {
@@ -160,12 +169,10 @@ bool GameCore::StartMatch()
     modes = std::make_unique<ModeRules>(config, [this](const auto& id, auto kind, Counter value) {
         Reporter(id)(kind, value);
     });
-    std::map<std::string, PlayerState> initial;
-    for (const auto& [id, participant] : players) {
-        auto& p = initial[id];
-        p = ReadState(world->GetPlayer(id), world->GetSession(id), false);
-        p.id = id;
-        p.name = participant.name;
+    ModeRules::Roster initial;
+    for (const auto& id : playerOrder) {
+        auto& p = initial.emplace_back(id, ReadState(world->GetPlayer(id), world->GetSession(id), false)).second;
+        p.name = players.at(id).name;
     }
     modes->Start(std::move(initial));
     world->ApplyMode(*modes, true);
@@ -225,7 +232,13 @@ bool GameCore::FixedUpdate()
             modes->Sync(id, ReadState(world->GetPlayer(id), world->GetSession(id), world->IsSteppingMilk(id)));
         }
     }
-    modes->Resolve(world->GetPhysics().GetJellies());
+    const auto* jellies = &world->GetPhysics().GetJellies();
+#ifdef JELLYGAME_MULTIPLAYER
+    if (paint && paint->Advance(modes->ElapsedMs())) {
+        jellies = &paint->Jellies();
+    }
+#endif
+    modes->Resolve(*jellies);
     world->ApplyMode(*modes, false);
     if (modes->Finished()) {
         EndMatch();
@@ -258,7 +271,8 @@ WorldSnapshot GameCore::GetSnapshot() const
     snapshot.matchId = config.matchId;
     snapshot.mode = config.mode;
     snapshot.tick = tick;
-    for (const auto& [id, player] : players) {
+    for (const auto& id : playerOrder) {
+        const auto& player = players.at(id);
         auto state = modes->Player(id);
         state.id = id;
         state.name = player.name;
@@ -266,7 +280,24 @@ WorldSnapshot GameCore::GetSnapshot() const
         state.lastJumpId = player.lastJumpId;
         snapshot.players.push_back(std::move(state));
     }
-    const auto& physics = world->GetPhysics();
+    AppendWorldObjects(snapshot, world->GetPhysics(), scene);
+#ifdef JELLYGAME_MULTIPLAYER
+    if (paint) {
+        for (const auto& jelly : paint->Jellies()) {
+            snapshot.jellies.push_back({jelly.id, jelly.visualTemplate, jelly.type, jelly.position,
+                jelly.rotation, jelly.walkTime, jelly.walking});
+        }
+    }
+#endif
+    modes->WriteSnapshot(snapshot);
+    if (phase == Phase::Ended) {
+        snapshot.result = result;
+    }
+    return snapshot;
+}
+
+void AppendWorldObjects(WorldSnapshot& snapshot, const PhysicsWorld& physics, const Json& scene)
+{
     const auto& authored = scene.at("jellies");
     const auto& active = physics.GetJellies();
     for (std::size_t index = 0; index < active.size(); ++index) {
@@ -295,11 +326,6 @@ WorldSnapshot GameCore::GetSnapshot() const
             snapshot.rotors.emplace(id, rotor);
         }
     }
-    modes->WriteSnapshot(snapshot);
-    if (phase == Phase::Ended) {
-        snapshot.result = result;
-    }
-    return snapshot;
 }
 
 std::vector<GameEvent> GameCore::ConsumeEvents()

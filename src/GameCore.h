@@ -8,6 +8,7 @@
 namespace JellyCore {
 class ModeRules;
 class MultiplayerWorld;
+class ColorPaintArena;
 class LocalWorld;
 
 class GameCore {
@@ -43,6 +44,7 @@ private:
     };
     StageTwo::EventSink Reporter(const std::string& id);
     std::map<std::string, Participant> players;
+    std::vector<std::string> playerOrder;
     std::optional<FrameClock> clock;
     std::optional<std::chrono::steady_clock::time_point> lastTime;
     Counter tick = 0, nextEvent = 0;
@@ -51,6 +53,7 @@ private:
     Json scene;
 #ifdef JELLYGAME_MULTIPLAYER
     using World = MultiplayerWorld;
+    std::unique_ptr<ColorPaintArena> paint;
 #else
     using World = LocalWorld;
 #endif
@@ -59,4 +62,5 @@ private:
 };
 
 PlayerState ReadPlayer(const StageTwo::Game& game);
+void AppendWorldObjects(WorldSnapshot& snapshot, const StageTwo::PhysicsWorld& physics, const Json& scene);
 }

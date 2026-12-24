@@ -30,6 +30,60 @@ void Check(bool condition, const std::string& message)
     }
 }
 
+void CheckRoomFlow()
+{
+    using namespace JellyCore::RoomFlow;
+    const std::vector<std::string> modes{"classic", "eat_battle", "survival", "color_paint"};
+    Check(RequiredReady(1) == 2 && RequiredReady(3) == 2 && RequiredReady(4) == 3, "Invalid majority");
+    const auto tickets = Tickets({{"b", "Bee", "classic"}, {"a", "A", "classic"}, {"c", "C", ""}}, modes);
+    Check(tickets.size() == 2 && tickets[0].playerId == "b" && tickets[1].playerId == "a" &&
+        Tickets({}, modes).size() == 4 && LandingIndex(0, 0) == -1, "Votes lost their weight or order");
+
+    OnlineLobby lobby;
+    const auto now = Clock::now();
+    const auto show = [&](int ms) {
+        OnlinePanel panel;
+        lobby.Show(panel, modes, "classic", true, now + std::chrono::milliseconds(ms));
+        return panel;
+    };
+    lobby.Receive(Json::parse(R"({"phase":"waiting","players":[{"id":"a","name":"A"}]})"), now, 0ms);
+    Check(!lobby.CanReady() && show(0).buttons.empty(), "Ready with one player");
+    lobby.Receive(Json::parse(R"({"phase":"waiting","players":[{"id":"a","name":"A"},{"id":"b","name":"B"}],
+        "readyPlayerIds":["a","b"],"serverTimeMs":100,"phaseEndsAtMs":5100})"), now, 20ms);
+    Check(lobby.CanReady() && show(0).roster[1].second && show(0).buttons.front().selected &&
+        lobby.Remaining(now) == 4980, "Ready timer or roster incorrect");
+    lobby.Receive({{"phaseEndsAtMs", nullptr}}, now, 0ms);
+    Check(!show(0).progress, "Ready cancellation left a timer");
+    lobby.Receive(Json::parse(R"({"phase":"voting","votes":{"a":"classic","b":"classic"},
+        "serverTimeMs":3000,"phaseEndsAtMs":4500})"), now, 0ms);
+    const auto vote = show(0);
+    Check(vote.buttons.size() == 4 && vote.buttons.front().selected && vote.buttons.front().label.back() == '2' &&
+        vote.detail == "VOTE   1.5S", "C++ vote tally or shortened deadline incorrect");
+    lobby.Receive(Json::parse(R"({"votes":{"classic":1,"color_paint":1}})"), now, 0ms);
+    Check(show(0).buttons.back().label.back() == '1', "Web revote tally ignored");
+
+    auto draw = Json::parse(R"({"phase":"roulette","serverTimeMs":4000,"phaseEndsAtMs":8500,
+        "rouletteTickets":[{"playerId":"a","playerName":"A","modeId":"classic"},
+        {"playerId":"b","playerName":"B","modeId":"color_paint"}],"winningTicketIndex":1,
+        "selectedModeId":"color_paint"})");
+    lobby.Receive(draw, now, 0ms);
+    Check(show(0).roulette->center == 2 && !show(3399).roulette->landed, "Roulette start or duration incorrect");
+    const auto landed = show(3400);
+    const int landing = landed.roulette->landing;
+    Check(landed.roulette->landed && landed.roulette->center == landing && landing % 2 == 1 &&
+        show(4500).detail == "color_paint   /   B" && show(1700).roulette->center == landing - (landing - 2) / 16.0f,
+        "Roulette failed to decelerate or hold the server-selected ticket");
+    draw["serverTimeMs"] = 7500;
+    lobby.Receive(draw, now, 0ms);
+    Check(show(0).roulette->landed, "A late phase update restarted the animation");
+    draw["winningTicketIndex"] = 0;
+    lobby.Receive(draw, now, 0ms);
+    Check(!show(0).roulette, "Conflicting draw invented a winner");
+    lobby.Receive({{"phase", "countdown"}, {"serverTimeMs", 0}, {"phaseEndsAtMs", 3400}}, now, 0ms);
+    Check(show(0).countdown == "3" && show(1000).countdown == "2" && show(2000).countdown == "1" &&
+        show(3000).countdown == "START!" && !show(3000).roulette, "Countdown boundary mismatch");
+}
+
 void CheckHudData(const Json& play, const Json& recording)
 {
     auto frame = ReadSnapshot(recording.at("snapshots").front());
@@ -47,7 +101,9 @@ void CheckHudData(const Json& play, const Json& recording)
     Check(hud.stats == "PAINT 1/2  /  BEST 1  /  SCORE 100" && hud.rank == "RANK 2/2",
         "Paint HUD missed the actual number of jellies or the name tie break");
     rival.name = "ZED";
-    Check(MakeOnlineHud(world).rank == "RANK 1/2", "Equal names must follow host ID order");
+    Check(MakeOnlineHud(world).rank == "RANK 1/2", "Lowercase letters precede uppercase at the first case difference");
+    rival.name = me.name;
+    Check(MakeOnlineHud(world).rank == "RANK 2/2", "Identical names must follow the original roster");
     me.paintCount = 0;
     me.status.score = 0;
     rival.paintCount = 2;
@@ -68,7 +124,7 @@ void CheckHudData(const Json& play, const Json& recording)
     rival.status.score = 1201;
     Check(MakeOnlineHud(world).rank == "RANK 2/2", "Battle score tie break missing");
     rival.status.score = 1200;
-    Check(MakeOnlineHud(world).rank == "RANK 1/2", "Battle ID tie break missing");
+    Check(MakeOnlineHud(world).rank == "RANK 2/2", "Battle roster tie break missing");
     me.alive = false;
     me.respawnAtMs = 4000;
     me.shieldUntilMs = 7500;
@@ -344,6 +400,24 @@ void CheckUi(const ContentSource& content, const Json& play)
         Check(std::any_of(sprites.begin(), sprites.end(), [](const auto& sprite) {
             return sprite.primitive == StageTen::Primitive::Glyph && sprite.uvRect.z > 0 && sprite.uvRect.z < 1;
         }), "No font atlas sprites");
+        click({0.59f, 0.20f});
+        Check(game.panel.editingName, "Nickname pad did not open");
+        click({0.5f, 0.205f});
+        click({0.18f, 0.59f});
+        click({0.26f, 0.59f});
+        click({0.74f, 0.205f});
+        Check(!game.panel.editingName && game.panel.buttons.at(14).label == "NAME  AB", "Nickname edit failed");
+        auto& draw = game.panel.roulette.emplace();
+        draw.tickets = {{"a", "A", "classic"}, {"b", "B", "survival"}};
+        draw.center = draw.landing = 29;
+        draw.landed = true;
+        game.panel.buttons = {{"back", "LEAVE"}};
+        ui.SyncOnline(game.panel, play);
+        const auto wheel = ui.Draw({}, false, glm::mat4(1), {}, glm::vec2(1));
+        Check(std::count_if(wheel.begin(), wheel.end(), [](const auto& sprite) {
+            return sprite.size == glm::vec2(0.144f, 0.208f);
+        }) == 5, "Roulette strip missing");
+        sync();
         game.panel.playing = true;
         WorldView world;
         game.panel.hud = MakeOnlineHud(world);
@@ -636,6 +710,10 @@ void Round(const ContentSource& content, const Json& scene, Json config, const s
         }
         app->panel.action = "list";
         until([&] { return app->panel.detail == "test"; }, "No room list");
+        app->panel.action = "next";
+        step();
+        Check(app->panel.detail == "busy" && std::none_of(app->panel.buttons.begin(), app->panel.buttons.end(),
+            [](const auto& button) { return button.action == "join"; }), "Locked room offered a join action");
         app->panel.action = "create";
         until([&] { return app->panel.detail == "created"; }, "Room creation failed");
         app->panel.action = "next";
@@ -644,7 +722,7 @@ void Round(const ContentSource& content, const Json& scene, Json config, const s
         until([&] { return app->panel.title == "test  /  waiting"; }, "Room join failed");
         app->panel.action = "ready";
         until([&] { return app->panel.title == "test  /  voting"; }, "No voting phase");
-        Check(app->panel.buttons.size() == 6, "Unsupported mode offered");
+        Check(app->panel.buttons.size() == 5 && app->panel.voting, "Unsupported mode offered");
         app->panel.action = mode;
         step();
     }
@@ -947,6 +1025,7 @@ int main(int argc, char** argv)
         const ContentSource content{std::filesystem::u8path(argv[1])};
         const auto play = content.ReadJson("play.json");
         CheckHudData(play, StageAsset::ReadJson(std::filesystem::u8path(argv[2]) / "playback.json"));
+        CheckRoomFlow();
         CheckRivalsAndResults();
         CheckUi(content, play);
         const auto config = StageAsset::ReadJson(std::filesystem::u8path(argv[2]) / "protocol.json").at("config");

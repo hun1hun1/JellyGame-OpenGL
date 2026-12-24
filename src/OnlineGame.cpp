@@ -34,9 +34,12 @@ std::string DisplayName(const std::string& name, const std::string& id)
 }
 }
 
-OnlineGame::OnlineGame(ClientSessionController& sessions, StageAsset::ContentSource content)
-    : sessions(sessions), content(std::move(content)), nickname(Nickname())
+OnlineGame::OnlineGame(ClientSessionController& sessions, StageAsset::ContentSource content, UserFiles files)
+    : sessions(sessions), content(std::move(content)), nickname(files.ReadNickname()), files(std::move(files))
 {
+    if (nickname.empty()) {
+        nickname = Nickname();
+    }
 }
 
 void OnlineGame::Disconnect(std::string reason)
@@ -48,6 +51,9 @@ void OnlineGame::Disconnect(std::string reason)
     seen.clear();
     rooms.clear();
     modes.clear();
+    lobby = {};
+    editingName = false;
+    draftName.clear();
     localId.clear();
     room.clear();
     mode.clear();
@@ -70,6 +76,23 @@ void OnlineGame::Send(const Json& message)
 
 void OnlineGame::Act(const std::string& action, TimePoint now)
 {
+    if (editingName) {
+        if (action == "done" || action == "back") {
+            if (action == "done" && !draftName.empty()) {
+                nickname = draftName;
+                files.WriteNickname(nickname);
+            }
+            editingName = false;
+        } else if (action == "del" && !draftName.empty()) {
+            draftName.pop_back();
+        } else if (action == "clear") {
+            draftName.clear();
+        } else if (action.size() == 1 && draftName.size() < JellyCore::RoomFlow::nicknameLimit &&
+            action.find_first_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != std::string::npos) {
+            draftName += action;
+        }
+        return;
+    }
     if (action == "open") {
         panel.active = true;
         sessions.StopSession();
@@ -91,7 +114,8 @@ void OnlineGame::Act(const std::string& action, TimePoint now)
             pending = true;
             notice = "CONNECTING";
         } else if (action == "name") {
-            nickname = Nickname();
+            editingName = true;
+            draftName = nickname;
         } else if (action == "clear") {
             address.clear();
         } else if (action == "del" && !address.empty()) {
@@ -108,20 +132,18 @@ void OnlineGame::Act(const std::string& action, TimePoint now)
             pending = true;
         } else if (action == "next" && !rooms.empty()) {
             roomIndex = (roomIndex + 1) % rooms.size();
-        } else if (action == "join" && !rooms.empty()) {
-            room = rooms.at(roomIndex);
+        } else if (action == "join" && !rooms.empty() && rooms.at(roomIndex).joinable) {
+            room = rooms.at(roomIndex).id;
             server = transport->ConnectServer();
             lastReply = now;
             notice = "JOINING";
         }
     } else if (!localId.empty() && !match) {
-        if (phase == "waiting" && action == "ready") {
+        if (phase == "waiting" && action == "ready" && lobby.CanReady()) {
             Send({{"type", "ready_vote"}, {"ready", !ready}});
         } else if (phase == "voting" && std::find(modes.begin(), modes.end(), action) != modes.end()) {
             Send({{"type", "vote_mode"}, {"modeId", action}});
             mode = action;
-        } else if (action == "hello") {
-            Send({{"type", "chat"}, {"content", "HELLO!"}});
         }
     } else if (action == "nextResults" && panel.results && !panel.results->rows.empty()) {
         auto& board = *panel.results;
@@ -159,15 +181,18 @@ void OnlineGame::Receive(const NetworkEvent& event, TimePoint now)
         pending = false;
         if (event.kind == Kind::Created) {
             roomIndex = rooms.size();
-            rooms.push_back(data.at("room").at("id"));
+            rooms.push_back({data.at("room").at("id"), "NEW ROOM", true});
         } else {
             rooms.clear();
             roomIndex = 0;
             for (const auto& item : data.at("rooms")) {
-                if (item.value("joinable", false)) {
-                    rooms.push_back(item.at("id"));
-                }
+                const auto count = item.value("gamePlayers", 0);
+                const bool open = item.value("joinable", false);
+                const auto status = item.value("phase", "") + "   " + std::to_string(count) +
+                    " PLAYERS   " + (open ? "OPEN" : "LOCKED");
+                rooms.push_back({item.at("id"), status, open});
             }
+            std::stable_partition(rooms.begin(), rooms.end(), [](const auto& room) { return room.joinable; });
         }
         notice = rooms.empty() ? "NO OPEN ROOMS" : "";
     } else if (event.socket != server) {
@@ -214,6 +239,8 @@ void OnlineGame::Receive(const NetworkEvent& event, TimePoint now)
                 lastReply = now;
                 notice.clear();
             }
+            const bool returning = lobby.ReturnsToRoom();
+            lobby.Receive(data, now - event.queued, transit);
             phase = data.value("phase", phase);
             if (data.contains("readyPlayerIds") && data.at("readyPlayerIds").is_array()) {
                 const auto& ids = data.at("readyPlayerIds");
@@ -224,6 +251,10 @@ void OnlineGame::Receive(const NetworkEvent& event, TimePoint now)
             }
             if (phase == "waiting") {
                 mode.clear();
+                if (returning && match && match->Finished()) {
+                    match.reset();
+                    notice.clear();
+                }
                 if (match && type == "phase_update" && data.contains("phase") && !match->Finished() &&
                     !match->AwaitResult(now)) {
                     match.reset();
@@ -407,11 +438,17 @@ OnlineResults MakeOnlineResults(const JellyCore::MatchResult& result,
     return board;
 }
 
-void OnlineGame::Show()
+void OnlineGame::Show(TimePoint now)
 {
     panel.playing = match && match->Playing();
     panel.loading = match && !panel.playing && !match->Finished();
     panel.buttons.clear();
+    panel.roulette.reset();
+    panel.roster.clear();
+    panel.countdown.clear();
+    panel.editingName = editingName;
+    panel.voting = false;
+    panel.progress = 0;
     panel.hud = {};
     if (!match || !match->Finished()) {
         panel.results.reset();
@@ -420,7 +457,16 @@ void OnlineGame::Show()
     const auto button = [&](std::string action, std::string label, bool selected = false) {
         panel.buttons.push_back({std::move(action), std::move(label), selected});
     };
-    if (!transport) {
+    if (editingName) {
+        panel.title = "NICKNAME";
+        panel.detail = draftName;
+        for (const char c : std::string("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")) {
+            button(std::string(1, c), std::string(1, c));
+        }
+        button("del", "DEL");
+        button("clear", "CLEAR");
+        button("done", "DONE", true);
+    } else if (!transport) {
         panel.title = "LAN SERVER";
         panel.detail = address;
         for (const char c : std::string("123456789.0:")) {
@@ -428,15 +474,21 @@ void OnlineGame::Show()
         }
         button("del", "DEL");
         button("clear", "CLEAR");
-        button("name", nickname);
+        button("name", "NAME  " + nickname);
         button("list", "ROOMS", true);
     } else if (localId.empty()) {
         panel.title = "SELECT ROOM";
-        panel.detail = rooms.empty() ? address : rooms.at(roomIndex);
+        panel.detail = rooms.empty() ? address : rooms.at(roomIndex).id;
         if (!server && !pending) {
             if (!rooms.empty()) {
-                button("join", "JOIN", true);
-                button("next", "NEXT");
+                const auto& selected = rooms.at(roomIndex);
+                panel.notice = selected.status;
+                if (selected.joinable) {
+                    button("join", "JOIN", true);
+                }
+                if (rooms.size() > 1) {
+                    button("next", "NEXT");
+                }
             }
             button("create", "CREATE");
             button("refresh", "REFRESH");
@@ -444,14 +496,7 @@ void OnlineGame::Show()
     } else if (!match) {
         panel.title = room + "  /  " + phase;
         panel.detail = nickname + "  " + mode;
-        if (phase == "waiting") {
-            button("ready", ready ? "CANCEL READY" : "READY", ready);
-        } else if (phase == "voting") {
-            for (const auto& id : modes) {
-                button(id, id, mode == id);
-            }
-        }
-        button("hello", "HELLO!");
+        lobby.Show(panel, modes, mode, ready, now);
     } else if (match->Finished()) {
         const auto& result = *match->Result();
         if (!panel.results) {
@@ -464,13 +509,22 @@ void OnlineGame::Show()
                 panel.detail = "RANK " + std::to_string(entry.rank) + "  SCORE " + std::to_string(entry.score);
             }
         }
-        button("room", "LOBBY", true);
+        if (lobby.ReturnsToRoom()) {
+            panel.notice = "LOBBY IN " + std::to_string((lobby.Remaining(now) + 999) / 1000) + "S";
+        } else {
+            button("room", "LOBBY", true);
+        }
         if (panel.results->rows.size() > OnlineResults::pageSize) {
             button("nextResults", "NEXT");
         }
     } else {
         panel.title = match->Status();
         panel.detail = match->Config().mode;
+        const auto start = match->StartAt();
+        if (panel.loading && start && now < *start) {
+            panel.title = "GET READY";
+            panel.countdown = JellyCore::RoomFlow::Countdown(static_cast<int>(ClockMilliseconds(*start) - ClockMilliseconds(now)));
+        }
         if (panel.playing) {
             panel.hud = MakeOnlineHud(sessions.GetWorldView());
         }
@@ -519,7 +573,7 @@ void OnlineGame::Update(TimePoint now, const StageTwo::Input& input, bool assets
     } catch (const std::exception&) {
         Disconnect("SESSION ERROR");
     }
-    Show();
+    Show(now);
 }
 
 void OnlineGame::UpdateUnfocused(TimePoint now)
@@ -545,7 +599,7 @@ void OnlineGame::Background()
         }
         // The current server cannot restore a lease after suspension.
         Disconnect("SESSION INTERRUPTED");
-        Show();
+        Show(std::chrono::steady_clock::now());
     }
 }
 
@@ -559,7 +613,7 @@ void OnlineGame::LoadFailed()
         } catch (const std::exception&) {
             Disconnect("CONNECTION LOST");
         }
-        Show();
+        Show(std::chrono::steady_clock::now());
     }
 }
 }

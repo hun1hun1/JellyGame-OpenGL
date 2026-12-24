@@ -1,4 +1,5 @@
 #include "GameCore.h"
+#include "SingleGame.h"
 
 #include <emscripten/emscripten.h>
 
@@ -23,6 +24,24 @@ struct Instance {
     std::map<std::string, std::string> assets;
     std::string input, output;
     std::unique_ptr<GameCore> core;
+    std::unique_ptr<SingleGame> single;
+
+    StageAsset::ContentSource Content() const
+    {
+        return StageAsset::ContentSource([this](const auto& path) -> std::unique_ptr<std::istream> {
+            const auto key = path.generic_u8string();
+            const auto found = assets.find(key);
+            if (found == assets.end()) {
+                throw std::runtime_error("Missing content: " + key);
+            }
+            return std::make_unique<std::istringstream>(found->second, std::ios::in | std::ios::binary);
+        });
+    }
+
+    Json Snapshot() const
+    {
+        return Encode(single ? single->Snapshot() : core->GetSnapshot());
+    }
 
     int Fail(Error error, const char* detail)
     {
@@ -33,7 +52,7 @@ struct Instance {
     Json ConsumeEvents()
     {
         auto events = Json::array();
-        for (const auto& event : core->ConsumeEvents()) {
+        for (const auto& event : single ? single->ConsumeEvents() : core->ConsumeEvents()) {
             events.push_back(Encode(event));
         }
         return events;
@@ -50,7 +69,7 @@ struct Instance {
 
     int Initialize()
     {
-        if (core) {
+        if (core || single) {
             return Fail(Error::WrongState, "Reset before initializing another match");
         }
         const auto request = Json::parse(input);
@@ -62,19 +81,10 @@ struct Instance {
             !players.is_array() || players.empty()) {
             return Fail(Error::InvalidRequest, "Incompatible match configuration or roster");
         }
-        const StageAsset::ContentSource content([this](const auto& path) -> std::unique_ptr<std::istream> {
-            const auto key = path.generic_u8string();
-            const auto found = assets.find(key);
-            if (found == assets.end()) {
-                throw std::runtime_error("Missing content: " + key);
-            }
-            return std::make_unique<std::istringstream>(found->second, std::ios::in | std::ios::binary);
-        });
-
         // Publish only a fully initialized world. A failed load may be retried on this handle.
         auto next = std::make_unique<GameCore>();
         try {
-            next->Initialize(content, config);
+            next->Initialize(Content(), config);
         } catch (const std::exception& error) {
             return Fail(Error::LoadFailed, error.what());
         }
@@ -116,7 +126,7 @@ template<class Operation>
 int ReadMatch(int handle, Operation operation)
 {
     return Call(handle, [operation](Instance& instance) {
-        if (!instance.core || (!instance.core->IsPlaying() && !instance.core->IsEnded())) {
+        if (!instance.single && (!instance.core || (!instance.core->IsPlaying() && !instance.core->IsEnded()))) {
             return instance.Fail(Error::WrongState, "No started match");
         }
         return operation(instance);
@@ -148,6 +158,7 @@ EMSCRIPTEN_KEEPALIVE int JellyReset(int handle)
 {
     return Call(handle, [](Instance& instance) {
         instance.core.reset();
+        instance.single.reset();
         instance.input.clear();
         return 0;
     });
@@ -167,7 +178,7 @@ EMSCRIPTEN_KEEPALIVE int JellyReserve(int handle, int bytes)
 EMSCRIPTEN_KEEPALIVE int JellyPutAsset(int handle, int pathBytes)
 {
     return Call(handle, [=](Instance& instance) {
-        if (instance.core) {
+        if (instance.core || instance.single) {
             return instance.Fail(Error::WrongState, "Cannot replace content of an active world");
         }
         const auto& input = instance.input;
@@ -188,6 +199,44 @@ EMSCRIPTEN_KEEPALIVE int JellyInitialize(int handle)
 {
     return Call(handle, [](Instance& instance) {
         return instance.Initialize();
+    });
+}
+
+EMSCRIPTEN_KEEPALIVE int JellyStartSingle(int handle, std::uint32_t seed)
+{
+    return Call(handle, [=](Instance& instance) {
+        if (instance.core || instance.single) {
+            return instance.Fail(Error::WrongState, "Reset before starting a single-player game");
+        }
+        try {
+            instance.single = std::make_unique<SingleGame>(instance.Content(), seed);
+        } catch (const std::exception& error) {
+            return instance.Fail(Error::LoadFailed, error.what());
+        }
+        instance.output = Json{{"fixedSeconds", instance.single->FixedSeconds()}}.dump();
+        return 0;
+    });
+}
+
+EMSCRIPTEN_KEEPALIVE int JellyStepSingle(int handle, int ticks, double x, double y, int jump, int help)
+{
+    return Call(handle, [=](Instance& instance) {
+        if (!instance.single || instance.single->Ended()) {
+            return instance.Fail(Error::WrongState, "Expected a running single-player game");
+        }
+        if (ticks < 1 || ticks > 50 || !(x >= -1 && x <= 1 && y >= -1 && y <= 1) ||
+            (jump != 0 && jump != 1) || (help != 0 && help != 1)) {
+            return instance.Fail(Error::InvalidRequest, "Invalid single-player input");
+        }
+        StageTwo::Input input;
+        input.axes = {float(x), float(y)};
+        input.jump = jump != 0;
+        int advanced = 0;
+        while (advanced < ticks && instance.single->Step(input, help != 0)) {
+            input.jump = false;
+            ++advanced;
+        }
+        return advanced;
     });
 }
 
@@ -254,7 +303,7 @@ EMSCRIPTEN_KEEPALIVE int JellyReadFrame(int handle)
 {
     return ReadMatch(handle, [](Instance& instance) {
         Json frame;
-        frame["snapshot"] = Encode(instance.core->GetSnapshot());
+        frame["snapshot"] = instance.Snapshot();
         frame["events"] = instance.ConsumeEvents();
         instance.output = frame.dump();
         return 0;
@@ -264,7 +313,7 @@ EMSCRIPTEN_KEEPALIVE int JellyReadFrame(int handle)
 EMSCRIPTEN_KEEPALIVE int JellyReadSnapshot(int handle)
 {
     return ReadMatch(handle, [](Instance& instance) {
-        instance.output = Encode(instance.core->GetSnapshot()).dump();
+        instance.output = instance.Snapshot().dump();
         return 0;
     });
 }
@@ -280,7 +329,7 @@ EMSCRIPTEN_KEEPALIVE int JellyReadEvents(int handle)
 EMSCRIPTEN_KEEPALIVE int JellyIsEnded(int handle)
 {
     return ReadMatch(handle, [](const Instance& instance) {
-        return instance.core->IsEnded() ? 1 : 0;
+        return (instance.single ? instance.single->Ended() : instance.core->IsEnded()) ? 1 : 0;
     });
 }
 

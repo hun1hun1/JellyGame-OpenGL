@@ -44,6 +44,8 @@ public:
 
     void StartHost(const StageAsset::ContentSource& content, const JellyCore::MatchConfig& config,
         const std::string& playerId, const std::string& playerName);
+    void StartHostWithRoster(const StageAsset::ContentSource& content, const JellyCore::MatchConfig& config,
+        const std::string& playerId, const std::vector<std::pair<std::string, std::string>>& roster);
     bool AddPlayer(const std::string& playerId, const std::string& name);
     bool RemovePlayer(const std::string& playerId);
     bool StartMatch();

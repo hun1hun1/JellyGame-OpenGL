@@ -85,10 +85,15 @@ class HeadlessIpcTest(ipc.Parent):
         process.stdin.write(control('match_start', serverTimeMs=1001, startAtMs=1000) +
                             input_packet(1, moveX=0) + input_packet(1, moveX=0, senderId='p2'))
         process.stdin.flush()
+        # The spawn bump at 1 s lifts both players. Send the second jump after they land.
+        bumped = set()
         while True:
             state = ipc.receive(process.stdout)
-            if state['type'] == 'world_snapshot' and state['tick'] >= 65:
+            if state.get('kind') == 'PlayerBump':
+                bumped.add(state['playerId'])
+            if state['type'] == 'world_snapshot' and state['tick'] >= 85:
                 break
+        self.assertEqual(bumped, {'p1', 'p2'})
         self.assertEqual([p['lastJumpId'] for p in state['players']], [1, 1])
         # After landing and the 300 ms expiry only the new jump ID may trigger a jump.
         process.stdin.write(input_packet(2, moveX=0) + input_packet(2, moveX=0, senderId='p2', jumpId=2))

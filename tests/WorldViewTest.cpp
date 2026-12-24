@@ -159,8 +159,8 @@ void VerifyPickupPlacement(const StageAsset::ContentSource& content, const Json&
         falling[3].y -= 4;
         const auto dropped = survival.JellyModel(falling, start, original, low, high);
         Require(std::abs(model[3].y - dropped[3].y - 4) < 0.001f, "Pickup did not follow the falling snapshot");
-        Require(paint.JellyModel(pose, start, original, low, high) ==
-            pose * glm::translate(glm::mat4(1), -start) * original, "Survival offset leaked into paint");
+        Require(paint.JellyModel(pose, start, original, low, high) == model,
+            "Paint and survival jellies should both stand on their feet");
     }
 }
 

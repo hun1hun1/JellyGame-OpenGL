@@ -32,11 +32,14 @@ void WorldView::ReadSnapshot(const JellyCore::WorldSnapshot& snapshot, const std
     next.elapsedMs = snapshot.elapsedMs;
     next.tiles = snapshot.tiles;
     next.result = snapshot.result;
-    for (const auto& state : snapshot.players) {
+    for (std::size_t index = 0; index < snapshot.players.size(); ++index) {
+        const auto& state = snapshot.players[index];
         if (state.id == localId) {
             next.player = state;
+            next.player.rosterIndex = index;
         } else {
             next.others.emplace_back(state);
+            next.others.back().rosterIndex = index;
         }
     }
     if (next.player.id.empty()) {
@@ -54,6 +57,12 @@ void WorldView::ReadSnapshot(const JellyCore::WorldSnapshot& snapshot, const std
         // The arena camera looks directly at the floor, independently of the classic scene pitch.
         next.cameraRotation = UnitySpace::ConvertRotation(glm::quatLookAtRH(glm::normalize(-offset), glm::vec3(0, 1, 0)));
         next.footOffset = halfHeight - centerY;
+        // Survival snapshots follow the web's foot position. Render the model at its pivot.
+        next.player.position.y += next.footOffset * next.player.status.modelScale;
+        for (auto& other : next.others) {
+            other.position.y += next.footOffset * other.status.modelScale;
+            other.displayPosition = other.position;
+        }
     }
     for (const auto& entry : data.at("colorRules")) {
         next.goalColors.at(entry.at("type").get<std::size_t>()) =
@@ -84,7 +93,15 @@ void WorldView::ReadSnapshot(const JellyCore::WorldSnapshot& snapshot, const std
         jelly.walkTime = state.walkTime;
         jelly.walking = state.walking;
         jelly.absorbing = state.absorbing;
-        if (!next.tiles.empty() && state.visualTemplate >= 0) {
+        if (next.mode == "color_paint" && state.visualTemplate >= 0) {
+            const float seconds = next.elapsedMs * 0.001f;
+            const float index = static_cast<float>(pickupIndex++);
+            jelly.position.y += state.walking ? std::abs(std::sin(seconds * 9 + index)) * 0.28f :
+                std::sin(seconds * 3 + index * 0.7f) * 0.07f;
+            if (!state.walking) {
+                jelly.rotation = glm::angleAxis(index * 0.9f + seconds * 0.25f, glm::vec3(0, 1, 0));
+            }
+        } else if (!next.tiles.empty() && state.visualTemplate >= 0) {
             // Use the existing random template as the web palette index. No extra gameplay RNG draw.
             static constexpr std::array<glm::ivec3, 6> palette{{
                 {248, 113, 113}, {96, 165, 250}, {52, 211, 153},
@@ -122,7 +139,7 @@ const std::vector<StageTwo::Jelly>& WorldView::Jellies() const
 glm::mat4 WorldView::JellyModel(const glm::mat4& pose, glm::vec3 start, const glm::mat4& drawModel,
     glm::vec3 meshMin, glm::vec3 meshMax) const
 {
-    if (mode != "survival") {
+    if (mode != "survival" && mode != "color_paint") {
         return pose * glm::translate(glm::mat4(1), -start) * drawModel;
     }
     // The exported pickup stands along -Z. Normalize around its feet before adding yaw.

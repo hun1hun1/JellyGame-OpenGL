@@ -33,11 +33,11 @@ class Handler(SimpleHTTPRequestHandler):
         finished.set()
 
 
-def run(firefox, long_host_replay=False):
+def run(firefox, long_host_replay=False, single=False):
     handler = partial(Handler, directory=str(Path(__file__).resolve().parent))
     with tempfile.TemporaryDirectory(prefix='jelly-wasm-') as profile, \
             ThreadingHTTPServer(('127.0.0.1', 0), handler) as server:
-        url = 'http://127.0.0.1:%s/?test' % server.server_port
+        url = 'http://127.0.0.1:%s/%s?test' % (server.server_port, 'Single.html' if single else '')
         if long_host_replay:
             url += '&host-reads'
         server.timeout = 0.25
@@ -67,5 +67,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('firefox', nargs='?', default='firefox')
     parser.add_argument('--host-reads', action='store_true', help='Compare both readers for a 150-second match')
+    parser.add_argument('--single', action='store_true', help='Exercise the standalone offline worker')
     args = parser.parse_args()
-    run(args.firefox, args.host_reads)
+    run(args.firefox, args.host_reads, args.single)

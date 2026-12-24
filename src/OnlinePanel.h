@@ -1,5 +1,7 @@
 #pragma once
 
+#include "RoomFlow.h"
+
 #include <glm/vec3.hpp>
 
 #include <cstddef>
@@ -42,6 +44,17 @@ struct OnlinePanel {
         std::string action, label;
         bool selected = false;
     };
+    struct Roulette {
+        std::vector<JellyCore::RoomFlow::Ticket> tickets;
+        float center = 0;
+        int landing = 0;
+        bool landed = false;
+    };
+    std::optional<Roulette> roulette;
+    std::vector<std::pair<std::string, bool>> roster;
+    std::string countdown;
+    bool voting = false, editingName = false;
+    float progress = 0;
     bool active = false, playing = false, loading = false;
     OnlineHud hud;
     std::optional<OnlineResults> results;

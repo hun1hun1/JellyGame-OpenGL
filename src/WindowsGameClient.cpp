@@ -367,7 +367,7 @@ int RenderPlay(const fs::path& root, const Json& scene, const fs::path& capture,
 #ifdef JELLYGAME_MULTIPLAYER
     std::optional<StageFive::OnlineGame> online;
     if (presentation && capture.empty() && snapshots.empty() && !hostReplay) {
-        online.emplace(sessions, StageAsset::ContentSource(root));
+        online.emplace(sessions, StageAsset::ContentSource(root), userFiles);
         presentation->SyncOnline(online->panel, scene);
     }
 #endif

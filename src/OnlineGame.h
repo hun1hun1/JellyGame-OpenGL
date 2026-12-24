@@ -1,6 +1,7 @@
 #pragma once
 
-#include "OnlinePanel.h"
+#include "OnlineLobby.h"
+#include "UserFiles.h"
 #include "OnlineMatch.h"
 
 namespace StageFive {
@@ -10,7 +11,7 @@ OnlineResults MakeOnlineResults(const JellyCore::MatchResult& result,
 
 class OnlineGame {
 public:
-    OnlineGame(ClientSessionController& sessions, StageAsset::ContentSource content);
+    OnlineGame(ClientSessionController& sessions, StageAsset::ContentSource content, UserFiles files = UserFiles{});
     void Update(TimePoint now, const StageTwo::Input& input, bool assetsReady, const StageTwo::EventSink& report);
     void UpdateUnfocused(TimePoint now);
     bool CanPrepareWorld() const { return match && panel.loading && match->RoutesReady(); }
@@ -24,7 +25,7 @@ private:
     using Json = StageAsset::Json;
     void Act(const std::string& action, TimePoint now);
     void Receive(const NetworkEvent& event, TimePoint now);
-    void Show();
+    void Show(TimePoint now);
     void Send(const Json& message);
     void Disconnect(std::string reason);
 
@@ -34,7 +35,16 @@ private:
     SocketId server = 0;
     std::unique_ptr<OnlineMatch> match;
     std::string address = "127.0.0.1:5000", nickname, room, localId, phase, mode, notice;
-    std::vector<std::string> rooms, modes;
+    struct Room {
+        std::string id, status;
+        bool joinable;
+    };
+    UserFiles files;
+    OnlineLobby lobby;
+    bool editingName = false;
+    std::string draftName;
+    std::vector<Room> rooms;
+    std::vector<std::string> modes;
     std::set<std::pair<std::string, Counter>> seen;
     std::size_t roomIndex = 0;
     bool ready = false, pending = false;

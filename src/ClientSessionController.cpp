@@ -53,10 +53,24 @@ void ClientSessionController::RefreshOfflineView()
 void ClientSessionController::StartHost(const StageAsset::ContentSource& content, const MatchConfig& config,
     const std::string& playerId, const std::string& playerName)
 {
+    StartHostWithRoster(content, config, playerId, {{playerId, playerName}});
+}
+
+void ClientSessionController::StartHostWithRoster(const StageAsset::ContentSource& content, const MatchConfig& config,
+    const std::string& playerId, const std::vector<std::pair<std::string, std::string>>& roster)
+{
     StopSession();
     auto host = std::make_unique<HostSession>();
     host->Initialize(content, config);
-    if (!host->AddLocalPlayer(playerId, playerName)) {
+    bool found = false;
+    for (const auto& [id, name] : roster) {
+        const bool local = id == playerId;
+        if (!(local ? host->AddLocalPlayer(id, name) : host->AddPlayer(id, name))) {
+            throw std::invalid_argument("Invalid host roster");
+        }
+        found |= local;
+    }
+    if (!found) {
         throw std::invalid_argument("Invalid local host");
     }
     localPlayerId = playerId;

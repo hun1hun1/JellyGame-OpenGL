@@ -10,6 +10,41 @@ PlayerMotor::PlayerMotor(glm::vec3 position, glm::quat rotation, float gravity, 
 {
 }
 
+void PlayerMotor::ApplyVerticalImpulse(float speed)
+{
+    if (speed > verticalSpeed) {
+        verticalSpeed = speed;
+        grounded = false;
+        mode = MoveMode::Jump;
+    }
+}
+
+void PlayerMotor::UpdateOnPlatforms(float seconds, MotionInput input, glm::vec2 offset, float speed,
+    float jumpForce, const std::function<bool(glm::vec3)>& overPlatform)
+{
+    const bool moving = glm::length(input.axes) > 0.01f;
+    if (moving) {
+        const auto axes = glm::normalize(input.axes);
+        const auto direction = glm::vec3(axes.y - axes.x, 0, axes.y + axes.x) * 0.70710678f;
+        position += direction * (speed * seconds);
+        rotation = glm::quatLookAtRH(direction, glm::vec3(0, 1, 0));
+    }
+    position += glm::vec3(offset.x, 0, offset.y);
+    if (input.jump && grounded) {
+        verticalSpeed = jumpForce;
+        grounded = false;
+    }
+    const float previousY = position.y;
+    verticalSpeed = std::max(-48.0f, verticalSpeed - 28.0f * seconds);
+    position.y += verticalSpeed * seconds;
+    grounded = verticalSpeed <= 0 && previousY >= -0.85f && position.y <= 0 && overPlatform(position);
+    if (grounded) {
+        position.y = 0;
+        verticalSpeed = 0;
+    }
+    mode = !grounded ? MoveMode::Jump : moving ? MoveMode::Move : MoveMode::Idle;
+}
+
 void PlayerMotor::Update(float seconds, MotionInput input, const glm::quat& unityCameraRotation,
     float speed, float jumpForce, const std::function<MoveResult(glm::vec3)>& move)
 {

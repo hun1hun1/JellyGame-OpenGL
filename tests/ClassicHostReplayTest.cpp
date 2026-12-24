@@ -53,7 +53,8 @@ void Play(const ContentSource& disk, const ContentSource& fixtures)
         keyboard.axes.x = i < 3 ? 1.0f : 0.0f;
         host.Advance(step, keyboard);
     }
-    Require(host.Result() && host.Result()->reason == "cleared", "Simultaneous clear");
+    Require(host.Result() && host.Result()->reason == "timeout" && host.Result()->tick == 200,
+        "Cleared players must retain their ranks until the room deadline");
     const auto result = ReadResult(Encode(*host.Result()));
     Require(result.winnerId == "keyboard" && result.standings.size() == 2, "Winner");
     const auto state = ReadSnapshot(Encode(host.Snapshot()));

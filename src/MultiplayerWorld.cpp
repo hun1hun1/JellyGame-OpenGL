@@ -88,10 +88,40 @@ void MultiplayerWorld::Move(const std::string& id, double seconds, const Input& 
     auto& actor = players.at(id);
     const auto delta = static_cast<float>(seconds);
     const auto& status = modes->Player(id).status;
-    if (actor.present) {
-        AdvanceMotor(actor.motor, actor.axes, delta, input, cameraRotation, status, actor.report,
-            [&](glm::vec3 displacement) { return physics.MovePlayer(id, displacement, delta); });
+    if (!actor.present) {
+        return;
     }
+    const auto& motion = modes->Motion(id);
+    if (motion.hop > 0) {
+        actor.motor.ApplyVerticalImpulse(motion.hop);
+    }
+    const auto controls = motion.stunned ? Input{} : input;
+    if (motion.stunned) {
+        actor.axes = {};
+    }
+    if (modes->Mode() == "survival") {
+        // The web arena checks the feet against a square, independent of the growing capsule.
+        const auto before = actor.motor.GetMode();
+        actor.motor.UpdateOnPlatforms(delta, {controls.axes, controls.jump}, motion.offset,
+            status.moveSpeed, status.jumpForce, [&](glm::vec3 at) {
+                const auto& tiles = modes->Tiles();
+                return std::any_of(tiles.begin(), tiles.end(), [&](const TileState& tile) {
+                    return tile.phase != "gone" && std::abs(at.x - tile.position.x) <= 5.55f &&
+                        std::abs(at.z - tile.position.z) <= 5.55f;
+                });
+            });
+        if (actor.report && before != actor.motor.GetMode()) {
+            constexpr std::array<std::string_view, 3> events{"Idle", "Move", "Jump"};
+            actor.report(events.at(static_cast<std::size_t>(actor.motor.GetMode())), 0);
+        }
+        return;
+    }
+    AdvanceMotor(actor.motor, actor.axes, delta, controls, cameraRotation, status, actor.report,
+        [&](glm::vec3 displacement) {
+            displacement.x += motion.offset.x;
+            displacement.z += motion.offset.y;
+            return physics.MovePlayer(id, displacement, delta);
+        });
 }
 
 void MultiplayerWorld::Step(double seconds)

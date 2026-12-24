@@ -1,26 +1,21 @@
 {
   "sources": {
-    "server": {
-      "repo": "whalsgurdlsep/JellyPang",
-      "commit": "ef9223c2e42d439fc206db676ed15f2f5c55540d",
-      "file": "WebsocketServer/WebsocketServer/Services/JellyMultiplayerService.cs"
+    "webHost": {
+      "repo": "JellyPang",
+      "commit": "df08f80cc31c0a68627747ff7445bf8b2122f4b7",
+      "file": "JellyGameWeb-main/public/mp/jelly-host-engine.js"
     },
-    "webBridge": {
-      "repo": "whalsgurdlsep/JellyPang",
-      "commit": "ef9223c2e42d439fc206db676ed15f2f5c55540d",
-      "file": "WebsocketServer/WebsocketServer/wwwroot/jelly-mp-bridge.js"
-    },
-    "web": {
-      "repo": "SeongwanChoi/JellyGameWeb",
-      "commit": "4e9955e7d3a4c9cdce47b28b64d62c4a8b7385d2",
-      "file": "src/engine/Rules.ts",
-      "lines": "543-551"
-    }
+    "webScenes": [
+      "WorldPlaySceneBase.ts",
+      "SurvivalScene.ts",
+      "EatBattleScene.ts"
+    ]
   },
   "classic": {
     "source": [
-      "HandlePlayerClearedAsync",
-      "BuildRoomSnapshotLocked"
+      "_handleCleared",
+      "_finishMatchByTimeout",
+      "_getSortedPlayers"
     ],
     "targetColor": "Red",
     "targetScaleLevel": 1,
@@ -32,7 +27,8 @@
   },
   "eat_battle": {
     "source": [
-      "ProcessEatBattleCollisionsLocked",
+      "_processEatBattleCollisions",
+      "_transitionToPlaying",
       "applyMode2InverseSpeed"
     ],
     "scale": 2,
@@ -41,14 +37,17 @@
     "respawnMs": 3000,
     "shieldMs": 3500,
     "speedAt10": 0.7961783439490446,
-    "cpp": "ModeRulesTest/Battle"
+    "cpp": "ModeRulesTest/Battle",
+    "startShieldMs": 3000,
+    "minimumRadius": 2.6,
+    "radiusFactor": 0.58
   },
   "survival": {
     "source": [
-      "ComputeSurvivalPattern",
-      "ProcessSurvivalTickLocked",
-      "TryConsumeSurvivalJellyLocked",
-      "ApplySurvivalFallLocked"
+      "computeSurvivalPattern",
+      "_processSurvivalTick",
+      "_tryConsumeSurvivalJelly",
+      "_applySurvivalFall"
     ],
     "tiers": [
       [
@@ -85,12 +84,32 @@
   },
   "color_paint": {
     "source": [
-      "ProcessColorPaintTickLocked",
-      "BuildRoomSnapshotLocked"
+      "_processColorPaintTick",
+      "_getSortedPlayers"
     ],
     "radius": 3.3,
     "height": 4.5,
     "points": 100,
     "cpp": "ModeRulesTest/Paint"
+  },
+  "bump": {
+    "source": [
+      "_tryCreatePlayerBumpEvent",
+      "_processPlayerBumpCollisions"
+    ],
+    "graceMs": 1000,
+    "cooldownMs": 460,
+    "standard": {
+      "speed": 19.5,
+      "hop": 5.6,
+      "stunMs": 220,
+      "decay": 7.2
+    },
+    "survival": {
+      "speed": 15,
+      "hop": 4.8,
+      "stunMs": 200,
+      "decay": 7.8
+    }
   }
 }

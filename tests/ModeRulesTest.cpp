@@ -1,5 +1,6 @@
 #include "GameCore.h"
 #include "ModeRules.h"
+#include "ColorPaintArena.h"
 
 #include <algorithm>
 #include <cmath>
@@ -35,7 +36,7 @@ void Battle(MatchConfig config, const Json& test)
     a.status.modelScale = std::nextafter(threshold, 0.0f);
     Require(!CanEat(a, b, 0), "Below 1.12 ratio");
     a.status.modelScale = threshold;
-    b.position = {2.4f, 3.5f, 0};
+    b.position = {test.at("minimumRadius").get<float>(), 3.5f, 0};
     Require(CanEat(a, b, 0), "Inclusive contact boundary");
     b.position.x += 0.01f;
     Require(!CanEat(a, b, 0), "Outside radius");
@@ -48,20 +49,24 @@ void Battle(MatchConfig config, const Json& test)
     c.id = "c";
     ModeRules mode(config, ignore);
     mode.Start({{"a", a}, {"b", b}, {"c", c}});
-    mode.Prepare(1);
+    Require(mode.Player("b").shieldUntilMs == test.at("startShieldMs"), "Missing start shield");
+    mode.Prepare(149);
+    mode.Resolve({});
+    Require(mode.Player("b").alive && mode.Player("a").kills == 0, "Start shield ended early");
+    mode.Prepare(150);
     mode.Resolve({});
     const auto& victim = mode.Player("b");
     Require(mode.Player("a").status.score == test.at("kill") && !mode.Player("c").kills &&
         !victim.alive && !mode.Active("b") && victim.deaths == 1 &&
-        victim.respawnAtMs == 20 + test.at("respawnMs").get<Counter>() &&
+        victim.respawnAtMs == 3000 + test.at("respawnMs").get<Counter>() &&
         victim.shieldUntilMs == victim.respawnAtMs + test.at("shieldMs").get<Counter>(), "Contested kill");
-    mode.Prepare(150);
+    mode.Prepare(299);
     mode.Resolve({});
     Require(!victim.alive && mode.Player("a").kills == 1, "Early revival");
-    mode.Prepare(151);
+    mode.Prepare(300);
     mode.Resolve({});
-    Require(victim.alive && mode.Active("b") && !CanEat(a, victim, 6519), "Revival shield");
-    mode.Prepare(326);
+    Require(victim.alive && mode.Active("b") && !CanEat(a, victim, 9499), "Revival shield");
+    mode.Prepare(475);
     mode.Resolve({});
     Require(!victim.alive && victim.deaths == 2 && mode.Player("a").kills == 2, "Shield expiry");
     mode.Prepare(7500);
@@ -180,6 +185,125 @@ void Survival(MatchConfig config, const Json& test, const ContentSource& content
         "Level one elimination");
 }
 
+void WebContacts(MatchConfig config, const Json& test)
+{
+    config.limitSeconds = 10;
+    for (const std::string name : {"classic", "survival", "eat_battle", "color_paint"}) {
+        config.mode = name;
+        auto a = MakePlayer("a"), b = MakePlayer("b");
+        b.position.x = 1;
+        std::vector<Counter> stuns;
+        ModeRules mode(config, [&](const auto&, auto kind, Counter value) {
+            if (kind == "PlayerBump") {
+                stuns.push_back(value);
+            }
+        });
+        mode.Start({{"a", a}, {"b", b}});
+        mode.Sync("a", a);
+        mode.Sync("b", b);
+        mode.Prepare(49);
+        mode.Resolve({});
+        Require(stuns.empty(), "Spawn grace");
+        mode.Prepare(50);
+        mode.Resolve({});
+        const auto& expected = test.at(name == "survival" ? "survival" : "standard");
+        Require(stuns.size() == 2 && stuns[0] == expected.at("stunMs") && stuns[0] == stuns[1],
+            "Both players should receive web stun");
+        mode.Prepare(51);
+        const auto first = mode.Motion("a");
+        Require(first.stunned && first.hop == expected.at("hop").get<float>() &&
+            std::abs(first.offset.x + expected.at("speed").get<float>() * config.fixedSeconds) < 1e-5 &&
+            first.offset == -mode.Motion("b").offset, "Web impulse");
+        mode.Resolve({});
+        mode.Prepare(52);
+        Require(mode.Motion("a").hop == 0 && std::abs(mode.Motion("a").offset.x -
+            first.offset.x * std::exp(-expected.at("decay").get<float>() * config.fixedSeconds)) < 1e-5,
+            "Impulse decay or repeated hop");
+        mode.Prepare(72);
+        mode.Resolve({});
+        Require(stuns.size() == 2 && !mode.Motion("a").stunned, "Pair cooldown or input lock");
+        mode.Prepare(73);
+        mode.Resolve({});
+        Require(stuns.size() == 4, "Pair cooldown did not expire");
+    }
+
+    config.mode = "eat_battle";
+    for (const auto crossing : {false, true}) {
+        auto a = MakePlayer("a"), b = MakePlayer("b");
+        a.status.level = 2;
+        a.status.modelScale = 3.1f;
+        b.position.x = crossing ? -4 : 2.9f;
+        ModeRules mode(config, ignore);
+        mode.Start({{"a", a}, {"b", b}});
+        mode.Prepare(200);
+        b.position.x = std::abs(b.position.x);
+        mode.Sync("b", b);
+        mode.Resolve({});
+        Require(mode.Player("a").kills == 1 && !mode.Player("b").alive, "Eat radius or swept contact");
+        mode.Prepare(201);
+        Require(!mode.Motion("a").stunned && !mode.Motion("b").stunned, "Bump after kill");
+    }
+    auto a = MakePlayer("a"), b = MakePlayer("b");
+    b.position.x = 10;
+    ModeRules tied(config, ignore);
+    tied.Start({{"b", b}, {"a", a}});
+    tied.Prepare(500);
+    tied.Resolve({});
+    Require(tied.Result(500).winnerId == "b", "Complete tie lost registration order");
+    config.mode = "survival";
+    ModeRules fall(config, ignore);
+    fall.Start({{"a", a}, {"b", b}});
+    a.position.y = b.position.y = -13;
+    fall.Prepare(150);
+    fall.Sync("a", a);
+    fall.Sync("b", b);
+    fall.Resolve({});
+    Require(fall.Result(150).reason == "eliminated" && fall.Result(150).winnerId.empty() &&
+        fall.Player("b").deaths == 1, "Simultaneous falls must leave no winner");
+}
+
+void PaintRoster(MatchConfig config, const ContentSource& content)
+{
+    config.mode = "color_paint";
+    const auto scene = content.ReadJson("play.json");
+    ColorPaintArena arena(scene, config.seed);
+    const auto& layout = arena.Jellies();
+    Require(layout.size() == 44 && std::count_if(layout.begin(), layout.end(), [](const auto& jelly) {
+        return jelly.aiEnabled;
+    }) == 27, "Web map spawn selection");
+    Require(layout.front().id == "pj-1" && layout.front().position == glm::vec3(-117.82f, -31.22f, -94.8f),
+        "Paint spawn projection");
+    Require(!arena.Advance(49) && arena.Advance(50) && !arena.Advance(99), "Paint host 20 Hz cadence");
+    const auto still = layout.at(3).position;
+    arena.Advance(5000);
+    Require(layout.at(3).position == still && !layout.at(3).walking, "Fixed paint jelly moved");
+
+    for (const auto reversed : {false, true}) {
+        auto a = MakePlayer("a"), b = MakePlayer("b");
+        a.position.x = 0.5f;
+        b.position.x = 3;
+        int paints = 0;
+        ModeRules mode(config, [&](const auto&, auto kind, auto) {
+            if (kind == "JellyPainted") {
+                ++paints;
+            }
+        });
+        ModeRules::Roster roster{{"a", a}, {"b", b}};
+        if (reversed) {
+            std::reverse(roster.begin(), roster.end());
+        }
+        mode.Start(std::move(roster));
+        StageTwo::Jelly jelly;
+        jelly.id = "pj-1";
+        for (int tick : {3, 5}) {
+            mode.Prepare(tick);
+            mode.Resolve({jelly});
+        }
+        Require(paints == 4 && mode.Player(reversed ? "a" : "b").paintCount == 1 &&
+            mode.Player(reversed ? "b" : "a").status.score == 0, "Last touching player owns the paint");
+    }
+}
+
 void Transition(const ContentSource& content, MatchConfig config, const std::filesystem::path& output)
 {
     GameCore core;
@@ -193,7 +317,8 @@ void Transition(const ContentSource& content, MatchConfig config, const std::fil
             Require(core.AddPlayer("a", "Zulu") && core.AddPlayer("b", "Alpha") && core.StartMatch(), "Mode start");
             const auto first = ReadSnapshot(Encode(core.GetSnapshot()));
             const auto& player = first.players.front();
-            Require(player.alive && !player.status.score && !player.clearRank && !player.shieldUntilMs &&
+            Require(player.alive && !player.status.score && !player.clearRank &&
+                player.shieldUntilMs == (config.mode == "eat_battle" ? 3000u : 0u) &&
                 !player.paintCount && !player.kills && !first.tick && first.tiles.empty() == (config.mode != "survival"),
                 "Mode state leaked");
             auto record = Json::array();
@@ -236,6 +361,8 @@ int main(int argc, char** argv)
         const ContentSource fixtures(std::filesystem::u8path(argv[2]));
         const auto cases = fixtures.ReadJson("mode-cases.json");
         const auto config = ReadConfig(fixtures.ReadJson("protocol.json").at("config"));
+        WebContacts(config, cases.at("bump"));
+        PaintRoster(config, content);
         Battle(config, cases.at("eat_battle"));
         Survival(config, cases.at("survival"), content);
         Paint(config, cases.at("color_paint"));

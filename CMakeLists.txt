@@ -115,6 +115,11 @@ if(BUILD_TESTING)
 
     if(JELLYGAME_USE_JOLT AND JELLYGAME_STAGE9_CONTENT)
         add_test(NAME StageNineFullMap COMMAND StageNineReplay "${JELLYGAME_STAGE9_CONTENT}")
+        add_executable(SingleReplayTest tests/SingleReplayTest.cpp wasm/SingleGame.cpp)
+        target_include_directories(SingleReplayTest PRIVATE wasm)
+        target_link_libraries(SingleReplayTest PRIVATE JellyGameCore)
+        add_test(NAME SingleReplay COMMAND SingleReplayTest "${JELLYGAME_STAGE9_CONTENT}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/core")
         foreach(testName IN ITEMS ClassicHostReplay ModeRules)
             add_executable(${testName}Test tests/${testName}Test.cpp)
             target_link_libraries(${testName}Test PRIVATE JellyGameCore)

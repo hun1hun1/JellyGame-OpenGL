@@ -1,6 +1,7 @@
 #include "OnlineMatch.h"
 
 #include <algorithm>
+#include <set>
 #include <stdexcept>
 #include <utility>
 
@@ -41,23 +42,25 @@ OnlineMatch::OnlineMatch(RoomTransport& transport, SocketId server, ClientSessio
         config.rulesVersion != config.mode + "-1" || !assignment.at("players").is_array()) {
         throw std::invalid_argument("Unsupported match");
     }
-    std::map<std::string, std::string> players;
+    std::set<std::string> players;
+    std::vector<std::pair<std::string, std::string>> roster;
     for (const auto& player : assignment.at("players")) {
         const std::string id = player.at("id");
-        if (id.empty() || !players.emplace(id, player.at("name").get<std::string>()).second) {
+        roster.emplace_back(id, player.at("name").get<std::string>());
+        if (id.empty() || !players.insert(id).second) {
             throw std::invalid_argument("Invalid participant");
         }
     }
-    if (!players.count(hostId) || !players.count(localId) || players.size() < 2) {
+    // The dedicated authority is the only host that has no player in the roster.
+    const bool validHost = hostId == "server" ? !players.count(hostId) : players.count(hostId) != 0;
+    if (!validHost || !players.count(localId) || players.size() < 2) {
         throw std::invalid_argument("Incomplete roster");
     }
     if (IsHost()) {
-        sessions.StartHost(content, config, localId, players.at(localId));
-        for (const auto& [id, name] : players) {
+        // Assignment order determines contested contacts even when the host joined last.
+        sessions.StartHostWithRoster(content, config, localId, roster);
+        for (const auto& id : players) {
             if (id != localId) {
-                if (!sessions.AddPlayer(id, name)) {
-                    throw std::runtime_error("Cannot load participant");
-                }
                 routes.try_emplace(id, now);
             }
         }

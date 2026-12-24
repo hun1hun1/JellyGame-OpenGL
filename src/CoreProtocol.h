@@ -37,6 +37,8 @@ struct PlayerState {
     Counter respawnAtMs = 0, shieldUntilMs = 0;
     bool alive = true;
     bool scaleBlending = false, steppingMilk = false, goalReached = false;
+    // Derived from the snapshot array, so a guest can break ties after separating its local player.
+    std::size_t rosterIndex = 0;
 };
 
 struct JellyState {

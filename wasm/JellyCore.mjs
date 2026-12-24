@@ -85,6 +85,24 @@ class Game {
         this.#check(this.#module._JellyStart(this.#handle));
     }
 
+    startSingle(seed) {
+        if (this.#nowMs || typeof this.#module._JellyStartSingle !== 'function') {
+            throw new Error('Single-player requires a compatible local game');
+        }
+        if (!Number.isInteger(seed) || seed < 0 || seed > 0xffffffff) throw new RangeError('Invalid seed');
+        this.#check(this.#module._JellyStartSingle(this.#handle, seed));
+        return JSON.parse(this.#output()).fixedSeconds;
+    }
+
+    stepSingle({ x = 0, y = 0, jump = false, help = false } = {}, ticks = 1) {
+        if (!Number.isInteger(ticks) || ticks < 1 || ticks > 50 ||
+            !Number.isFinite(x) || !Number.isFinite(y) || Math.abs(x) > 1 || Math.abs(y) > 1 ||
+            typeof jump !== 'boolean' || typeof help !== 'boolean') {
+            throw new RangeError('Invalid single-player input');
+        }
+        return this.#check(this.#module._JellyStepSingle(this.#handle, ticks, x, y, +jump, +help));
+    }
+
     submit(senderId, input, receivedAtMs) {
         // Live hosts measure time since receipt. Replays advance solely by scripted ticks.
         let deadline;

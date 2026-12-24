@@ -12,6 +12,7 @@ if(TARGET Jolt::Jolt)
     target_sources(JellyGameClient PRIVATE
         "${CMAKE_CURRENT_LIST_DIR}/ConnectionRouter.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/OnlineMatch.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/OnlineLobby.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/OnlineGame.cpp")
     target_link_libraries(JellyGameClient PRIVATE JellyGameNetwork)
 endif()
